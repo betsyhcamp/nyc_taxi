@@ -63,13 +63,14 @@ _BENCHMARK_COLUMNS = _JOIN_KEYS + [
     "actual_monthly_total",
 ]
 
-# The suffixed columns every metric reads. The two forecasts are never compared
-# to each other, and a matched pair of nulls passes the agreement check below.
-_METRIC_INPUT_COLUMNS = [
+_SHARED_COLUMNS = ["tier", "series_weight", "actual_monthly_total"]
+
+# The challenger's columns every metric reads. The two forecasts are never compared
+# to each other, and a matched pair of nulls passes the agreement check.
+_CHALLENGER_INPUT_COLUMNS = [
     "monthly_forecast_ch",
-    "monthly_forecast_bm",
-    "actual_monthly_total_ch",
-    "series_weight_ch",
+    "actual_monthly_total",
+    "series_weight",
 ]
 
 _BASE_FRAME_COLUMNS = _JOIN_KEYS + [
@@ -222,12 +223,56 @@ def _disagreeing(left: pd.Series, right: pd.Series) -> pd.Series:
     return (left != right) & ~(left.isna() & right.isna())
 
 
-def _check_base_frame(base: pd.DataFrame) -> None:
-    """The checks on the joined frame, before its `_ch`/`_bm` collapse.
+def _require_no_nulls(base: pd.DataFrame, columns: list[str]) -> None:
+    """Refuse a null in any of `columns`, in order."""
+    for column in columns:
+        null = base[column].isna()
+        if null.any():
+            sample = base.loc[null, _JOIN_KEYS].head(5)
+            raise ValueError(
+                f"{int(null.sum())} row(s) carry a null {column!r}, which the fold "
+                f"reductions would read as zero on one side of a ratio:\n"
+                f"{sample.to_string(index=False)}"
+            )
 
-    Raises:
-        ValueError: On any failed check; each message names its own cause.
-    """
+
+def _prepare_side(
+    monthly_series: pd.DataFrame,
+    columns: list[str],
+    present: tuple[str, ...],
+    forecast_column: str,
+) -> pd.DataFrame:
+    """One sidecar's columns, ordered tiers, and its forecast as the wide frame
+    names it. Origins normalized here: a merged key takes the left's unit."""
+    return (
+        monthly_series[columns]
+        .assign(
+            forecast_origin_date=monthly_series["forecast_origin_date"].astype(
+                f"datetime64[{ORIGIN_TIME_UNIT}]"
+            ),
+            tier=_as_ordered_tier(monthly_series["tier"], present),
+        )
+        .rename(columns={"monthly_forecast": forecast_column})
+    )
+
+
+def _join_benchmark(
+    challenger: pd.DataFrame, benchmark: pd.DataFrame, benchmark_model: str
+) -> pd.DataFrame:
+    """The benchmark's forecast beside the challenger's, wide because a ratio needs
+    both on one row. Owns every check that compares the two sides."""
+    # Outer with an indicator, so the row-set assumption becomes a column plus a check.
+    base = challenger.merge(
+        benchmark,
+        on=_JOIN_KEYS,
+        suffixes=("", "_bm"),
+        how="outer",
+        indicator=True,
+        # A duplicate key fans the frame out while every _merge still reads "both".
+        # pandas names the offending side: left is the challenger, right the benchmark.
+        validate="one_to_one",
+    )
+
     # Both sides matched. The relative metrics merge the two sides internally and
     # the absolute ones never merge, so the families run over different row sets
     # with nothing enforcing they agree. Also the only check on a key that looks
@@ -246,8 +291,8 @@ def _check_base_frame(base: pd.DataFrame) -> None:
 
     # The two sidecars agree on the three columns both compute from one panel under
     # one config, so a disagreement is an upstream fault.
-    for column in ("tier", "series_weight", "actual_monthly_total"):
-        mismatched = _disagreeing(base[f"{column}_ch"], base[f"{column}_bm"])
+    for column in _SHARED_COLUMNS:
+        mismatched = _disagreeing(base[column], base[f"{column}_bm"])
         if mismatched.any():
             sample = base.loc[mismatched, _JOIN_KEYS].head(5)
             raise ValueError(
@@ -256,16 +301,29 @@ def _check_base_frame(base: pd.DataFrame) -> None:
                 f"{sample.to_string(index=False)}"
             )
 
-    # A null on both sides is not a disagreement, so the loop above passes it.
-    for column in _METRIC_INPUT_COLUMNS:
-        null = base[column].isna()
-        if null.any():
-            sample = base.loc[null, _JOIN_KEYS].head(5)
-            raise ValueError(
-                f"{int(null.sum())} row(s) carry a null {column!r}, which the fold "
-                f"reductions would read as zero on one side of a ratio:\n"
-                f"{sample.to_string(index=False)}"
-            )
+    _require_no_nulls(base, ["monthly_forecast_bm"])
+
+    # The two sides agree, so keep one of each pair. The challenger's, as subject.
+    return base.drop(columns=[f"{column}_bm" for column in _SHARED_COLUMNS]).assign(
+        benchmark_model=benchmark_model
+    )
+
+
+def _finish(
+    base: pd.DataFrame, *, calendar_df: pd.DataFrame, challenger_model: str
+) -> pd.DataFrame:
+    """Origin attributes off the calendar, the checks on the challenger's inputs,
+    horizon labels, and the output columns."""
+    # Not the sidecar's copies: one source, and horizon must not vary within a fold.
+    origins = _origin_attribute_lookup(calendar_df)
+    base["origin_fiscal_year_month"] = base["forecast_origin_date"].map(
+        origins["fiscal_year_month"]
+    )
+    base["origin_month_fraction_elapsed"] = base["forecast_origin_date"].map(
+        origins["origin_month_fraction_elapsed"]
+    )
+
+    _require_no_nulls(base, _CHALLENGER_INPUT_COLUMNS)
 
     # Every origin is in the calendar. derive_horizon_label emits "horizon_nan" on
     # a null rather than raising, so a wrong label would reach every table.
@@ -277,6 +335,17 @@ def _check_base_frame(base: pd.DataFrame) -> None:
             f"few: {sorted(missing)[:5]}"
         )
 
+    base["horizon"] = derive_horizon_label(
+        predicted_fiscal_year_month=base["predicted_fiscal_year_month"],
+        origin_fiscal_year_month=base["origin_fiscal_year_month"],
+        origin_month_fraction_elapsed=base["origin_month_fraction_elapsed"],
+    )
+    base["challenger_model"] = challenger_model
+
+    # No derived error columns: inputs only, so the near-zero guard on any ratio
+    # stays a consumer's decision rather than the substrate's.
+    return base[_BASE_FRAME_COLUMNS].sort_values(_JOIN_KEYS).reset_index(drop=True)
+
 
 def _build_base_frame(
     *,
@@ -287,12 +356,8 @@ def _build_base_frame(
     benchmark_model: str,
     tier_labels: tuple[str, ...],
 ) -> pd.DataFrame:
-    """Challenger joined to benchmark, one row per origin, month and series.
-
-    Outer with an indicator so the row-set assumption becomes a column plus a
-    check; wide because a ratio needs both forecasts on one row; origins are
-    normalized for the output contract, since a merged key takes the left's unit.
-    """
+    """Challenger joined to benchmark, one row per origin, month and series, in
+    three steps: prepare each side, join the benchmark, finish."""
     require_columns(challenger_ms, _MONTHLY_SERIES_COLUMNS, "challenger monthly_series")
     require_columns(benchmark_ms, _BENCHMARK_COLUMNS, "benchmark monthly_series")
 
@@ -301,59 +366,14 @@ def _build_base_frame(
         tier_labels,
     )
 
-    challenger = challenger_ms[_MONTHLY_SERIES_COLUMNS].assign(
-        forecast_origin_date=challenger_ms["forecast_origin_date"].astype(
-            f"datetime64[{ORIGIN_TIME_UNIT}]"
-        ),
-        tier=_as_ordered_tier(challenger_ms["tier"], present),
+    challenger = _prepare_side(
+        challenger_ms, _MONTHLY_SERIES_COLUMNS, present, "monthly_forecast_ch"
     )
-    benchmark = benchmark_ms[_BENCHMARK_COLUMNS].assign(
-        forecast_origin_date=benchmark_ms["forecast_origin_date"].astype(
-            f"datetime64[{ORIGIN_TIME_UNIT}]"
-        ),
-        tier=_as_ordered_tier(benchmark_ms["tier"], present),
+    benchmark = _prepare_side(
+        benchmark_ms, _BENCHMARK_COLUMNS, present, "monthly_forecast_bm"
     )
-
-    base = challenger.merge(
-        benchmark,
-        on=_JOIN_KEYS,
-        suffixes=("_ch", "_bm"),
-        how="outer",
-        indicator=True,
-        # A duplicate key fans the frame out while every _merge still reads "both".
-        # pandas names the offending side: left is the challenger, right the benchmark.
-        validate="one_to_one",
-    )
-    # Not the sidecar's copies: one source, and horizon must not vary within a fold.
-    origins = _origin_attribute_lookup(calendar_df)
-    base["origin_fiscal_year_month"] = base["forecast_origin_date"].map(
-        origins["fiscal_year_month"]
-    )
-    base["origin_month_fraction_elapsed"] = base["forecast_origin_date"].map(
-        origins["origin_month_fraction_elapsed"]
-    )
-
-    _check_base_frame(base)
-
-    # The two sides agree, so keep one of each pair. The challenger's, as subject.
-    base = base.rename(
-        columns={
-            "tier_ch": "tier",
-            "series_weight_ch": "series_weight",
-            "actual_monthly_total_ch": "actual_monthly_total",
-        }
-    )
-    base["horizon"] = derive_horizon_label(
-        predicted_fiscal_year_month=base["predicted_fiscal_year_month"],
-        origin_fiscal_year_month=base["origin_fiscal_year_month"],
-        origin_month_fraction_elapsed=base["origin_month_fraction_elapsed"],
-    )
-    base["challenger_model"] = challenger_model
-    base["benchmark_model"] = benchmark_model
-
-    # No derived error columns: inputs only, so the near-zero guard on any ratio
-    # stays a consumer's decision rather than the substrate's.
-    return base[_BASE_FRAME_COLUMNS].sort_values(_JOIN_KEYS).reset_index(drop=True)
+    base = _join_benchmark(challenger, benchmark, benchmark_model)
+    return _finish(base, calendar_df=calendar_df, challenger_model=challenger_model)
 
 
 def _model_view(base: pd.DataFrame, forecast_column: str) -> pd.DataFrame:
