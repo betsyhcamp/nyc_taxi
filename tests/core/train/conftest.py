@@ -4,17 +4,26 @@ import pytest
 # ================================================
 # The shaped synthetic fixture
 #
-# Shared so backtest and final_fit are exercised against one set of inputs. 80 weeks,
+# Shared so backtest and final_fit are exercised against one set of inputs. 100 weeks,
 # W-SUN, four-week fiscal months. Five series with distinct trailing means so every
-# tier label is used, one at zero revenue for the lowest tier, 52 weeks of history
-# before the first origin, and one series activating after the first origin so a
-# ragged series set is exercised. Integer ids, as the panel contract declares.
+# tier label is used, one at zero revenue for the lowest tier, 72 weeks of history
+# before the first origin so a lag-52 model trains at every fold, and one series
+# activating after the first origin so a ragged series set is exercised. Integer ids,
+# as the panel contract declares.
+#
+# Lengthen it at the start, by multiples of 20 weeks (four-week months, a five-week
+# cycle): origins count back from the end, so they keep their dates and no existing
+# date changes value.
 # ================================================
 
 _FULL_WEEKS_PER_MONTH = 4
-_FULL_N_WEEKS = 80
-_FULL_WEEKS = pd.date_range("2024-01-07", periods=_FULL_N_WEEKS, freq="W-SUN")
-_FULL_MONTHS = [202401 + i for i in range(12)] + [202501 + i for i in range(8)]
+_FULL_N_WEEKS = 100
+_FULL_WEEKS = pd.date_range("2023-08-20", periods=_FULL_N_WEEKS, freq="W-SUN")
+_FULL_MONTHS = (
+    [202308 + i for i in range(5)]
+    + [202401 + i for i in range(12)]
+    + [202501 + i for i in range(8)]
+)
 # Weekly level, and the week the series becomes active.
 _FULL_SERIES = {
     1: (1000.0, 0),  # high
@@ -22,7 +31,7 @@ _FULL_SERIES = {
     3: (80.0, 0),  # low
     4: (5.0, 0),  # tiny
     5: (0.0, 0),  # zero
-    6: (200.0, 66),  # late
+    6: (200.0, 86),  # late
 }
 
 
@@ -35,7 +44,7 @@ def full_calendar() -> pd.DataFrame:
         {
             "ds": _FULL_WEEKS,
             "fiscal_year_month": [_FULL_MONTHS[m] for m in month_index],
-            "fiscal_month": [m % 12 + 1 for m in month_index],
+            "fiscal_month": [_FULL_MONTHS[m] % 100 for m in month_index],
             "fiscal_week_of_month": week_of_month,
             "weeks_in_month": _FULL_WEEKS_PER_MONTH,
             "origin_month_fraction_elapsed": [
@@ -43,7 +52,9 @@ def full_calendar() -> pd.DataFrame:
             ],
             "count_workdays": 5,
             "fiscal_year": [_FULL_MONTHS[m] // 100 for m in month_index],
-            "fiscal_year_week": list(range(1, 49)) + list(range(1, 33)),
+            "fiscal_year_week": list(range(29, 49))
+            + list(range(1, 49))
+            + list(range(1, 33)),
         }
     )
 

@@ -30,11 +30,13 @@ from fcstnyctaxi.lib.config.composition import (
     merge_configs,
     save_config,
 )
+from fcstnyctaxi.lib.config.loading import _load_config_file
 from fcstnyctaxi.lib.monthly_aggregation import attach_tier_and_weight
 from fcstnyctaxi.lib.period_utils import (
     derive_start_months,
     generate_origins_for_periods,
     last_complete_actual_month,
+    normalized_origin_horizon_pairs,
 )
 from fcstnyctaxi.lib.storage_layout import composed_config_filename
 from fcstnyctaxi.lib.utils import get_project_root_dir
@@ -179,7 +181,7 @@ def _cfg(origins: list[tuple[int, int]]) -> BacktestConfig:
 _TWO_ORIGINS = [(7, 2), (11, 2)]
 
 # The 16-week calendar carries only what the fold loop reads, so there is nothing
-# for a model to consume; the 80-week fixture below declares a real feature set.
+# for a model to consume; the 100-week fixture below declares a real feature set.
 _NO_EXOG: tuple[str, ...] = ()
 
 
@@ -515,9 +517,9 @@ def test_the_manifest_survives_json_serialisation() -> None:
 # The shaped fixture, and the structural assertions
 #
 # A second fixture, deliberately: the pair above is 16 weeks on a fake model, sized to
-# keep the assertion tests fast. This is conftest.py's 80 weeks on the real naive model,
-# shaped so the regression golden it will anchor is not a smoke test, with two fiscal
-# months per horizon. Origins come from the shipped evaluation_periods, as
+# keep the assertion tests fast. This is conftest.py's 100 weeks on the real naive
+# model, shaped so the regression golden it will anchor is not a smoke test, with two
+# fiscal months per horizon. Origins come from the shipped evaluation_periods, as
 # compose_configs derives them.
 # ================================================
 
@@ -607,6 +609,23 @@ def test_the_fixture_uses_every_tier_and_a_ragged_series_set(
     )
     per_origin = monthly_series.groupby("forecast_origin_date")["unique_id"].nunique()
     assert per_origin.nunique() > 1
+
+
+def test_the_fixture_leaves_every_shipped_lag_rows_to_train_on(
+    full_cfg: BacktestConfig, full_panel: pd.DataFrame
+) -> None:
+    """A lag spanning an origin's whole history leaves a model no row to fit."""
+    longest_lag = max(
+        max(_load_config_file(path)["model"]["hyperparameters"].get("lags", [0]))
+        for path in (CONFIG_DIR / "train" / "models").glob("*.yaml")
+    )
+    first_origin, _ = normalized_origin_horizon_pairs(
+        full_cfg.cross_validation.origin_horizon_pairs(), full_cfg.data.freq
+    )[0]
+    history = full_panel[full_panel["ds"] <= first_origin].groupby("unique_id").size()
+
+    assert longest_lag > 0
+    assert history.max() > longest_lag
 
 
 def test_components_cover_the_same_keys_as_monthly_series(
