@@ -106,7 +106,8 @@ _HERO_METRIC_NAME = "wrmae_pooled"
 
 @dataclass(frozen=True)
 class EvaluateOutputs:
-    """The four frames the step persists; the field names are the filenames."""
+    """The four frames the step persists; the field names are the filenames.
+    `compute_evaluate_outputs` returns them unstamped; `evaluate_impl` stamps them."""
 
     per_series_comparison: pd.DataFrame
     fold_metrics: pd.DataFrame
@@ -486,6 +487,18 @@ def _stamp_lineage(frame: pd.DataFrame, identity: TrainRunIdentity) -> pd.DataFr
     )
 
 
+def _stamp_outputs(
+    outputs: EvaluateOutputs, identity: TrainRunIdentity
+) -> EvaluateOutputs:
+    """All four tables stamped with this run's lineage."""
+    return EvaluateOutputs(
+        per_series_comparison=_stamp_lineage(outputs.per_series_comparison, identity),
+        fold_metrics=_stamp_lineage(outputs.fold_metrics, identity),
+        period_metrics=_stamp_lineage(outputs.period_metrics, identity),
+        summary_metrics=_stamp_lineage(outputs.summary_metrics, identity),
+    )
+
+
 def compute_evaluate_outputs(
     *,
     challenger_ms: pd.DataFrame,
@@ -494,7 +507,6 @@ def compute_evaluate_outputs(
     challenger_model: str,
     benchmark_model: str,
     tier_labels: tuple[str, ...],
-    identity: TrainRunIdentity,
 ) -> EvaluateOutputs:
     """Score one run's two models and build its four tables.
 
@@ -510,14 +522,13 @@ def compute_evaluate_outputs(
         challenger_model: Verified against `model_roles` by `evaluate_impl`.
         benchmark_model: Same.
         tier_labels: The configured vocabulary, lowest tier first.
-        identity: Stamped into every row of all four tables.
 
     Raises:
         ValueError: On a failed base-frame check, or a tier value set that is not
             a prefix of `tier_labels`.
 
     Returns:
-        EvaluateOutputs: The four frames, one per output file.
+        EvaluateOutputs: The four frames, one per output file, without lineage.
     """
     base = _build_base_frame(
         challenger_ms=challenger_ms,
@@ -532,10 +543,10 @@ def compute_evaluate_outputs(
     )
 
     return EvaluateOutputs(
-        per_series_comparison=_stamp_lineage(base, identity),
-        fold_metrics=_stamp_lineage(fold_metrics, identity),
-        period_metrics=_stamp_lineage(_derive(fold_metrics, _PERIOD_KEYS), identity),
-        summary_metrics=_stamp_lineage(_derive(fold_metrics, _SCORE_KEYS), identity),
+        per_series_comparison=base,
+        fold_metrics=fold_metrics,
+        period_metrics=_derive(fold_metrics, _PERIOD_KEYS),
+        summary_metrics=_derive(fold_metrics, _SCORE_KEYS),
     )
 
 
@@ -795,13 +806,14 @@ def evaluate_impl(
         challenger_model=roles.challenger,
         benchmark_model=roles.benchmark,
         tier_labels=tuple(modeling.tiering.tier_labels),
-        identity=identity,
     )
-    summary = _build_summary(outputs, identity, roles)
+    # Here, not in the pure function: a study scoring a trial has no Train run.
+    stamped = _stamp_outputs(outputs, identity)
+    summary = _build_summary(stamped, identity, roles)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     for field, filename in _OUTPUT_FILENAMES.items():
-        getattr(outputs, field).to_parquet(out_dir / filename, index=False)
+        getattr(stamped, field).to_parquet(out_dir / filename, index=False)
 
     manifest = _build_manifest(summary, identity, modeling)
     # evaluate_manifest.json written is the step's completion marker. Keep this last.

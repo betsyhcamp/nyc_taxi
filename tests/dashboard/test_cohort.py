@@ -16,7 +16,6 @@ from dashboard.shared import palette
 from dashboard.train import cohort
 from fcstnyctaxi.core.train.evaluate_impl import GLOBAL_TIER, compute_evaluate_outputs
 from fcstnyctaxi.lib.origin_modeling_table.builders import enumerate_origins
-from fcstnyctaxi.schemas.run_identity import TrainRunIdentity
 
 CHALLENGER = "model_a"
 BENCHMARK = "model_b"
@@ -94,14 +93,6 @@ def calendar() -> pd.DataFrame:
 
 def _fold_metrics(benchmark_ms: pd.DataFrame, calendar: pd.DataFrame) -> pd.DataFrame:
     """The producer's fold metrics over the challenger's sidecar and this one."""
-    identity = TrainRunIdentity(
-        git_hash="0" * 40,
-        feature_run_id="feature_run",
-        train_run_id="train-20250101t000000000000z",
-        panel_uri="gs://bucket/panel.parquet",
-        calendar_uri="gs://bucket/calendar.parquet",
-        additional_exog_uri="gs://bucket/exog.parquet",
-    )
     outputs = compute_evaluate_outputs(
         challenger_ms=_monthly_series(CHALLENGER),
         benchmark_ms=benchmark_ms,
@@ -109,7 +100,6 @@ def _fold_metrics(benchmark_ms: pd.DataFrame, calendar: pd.DataFrame) -> pd.Data
         challenger_model=CHALLENGER,
         benchmark_model=BENCHMARK,
         tier_labels=TIER_LABELS,
-        identity=identity,
     )
     frame = outputs.fold_metrics
     return frame.assign(horizon=frame["horizon"].astype(str))

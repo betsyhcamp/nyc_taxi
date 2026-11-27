@@ -1213,7 +1213,6 @@ def outputs(
         challenger_model=modeling.model_roles.challenger,
         benchmark_model=modeling.model_roles.benchmark,
         tier_labels=tuple(modeling.tiering.tier_labels),
-        identity=_identity(),
     )
 
 
@@ -1406,24 +1405,6 @@ def test_tier_survives_the_derivations_as_an_ordered_categorical(
         assert tier.cat.ordered
         assert categories[0] == GLOBAL_TIER
         assert categories != sorted(categories)
-
-
-def test_lineage_values_propagate_into_every_table(
-    outputs: EvaluateOutputs,
-) -> None:
-    """The values, not that six columns exist."""
-    identity = _identity()
-    stamped = identity.model_dump(exclude=TRAIN_IDENTITY_RECORD_FIELDS)
-
-    for table in (
-        "per_series_comparison",
-        "fold_metrics",
-        "period_metrics",
-        "summary_metrics",
-    ):
-        frame = getattr(outputs, table)
-        for column, value in stamped.items():
-            assert set(frame[column]) == {value}
 
 
 # ================================================
@@ -1679,6 +1660,28 @@ def test_one_model_in_both_roles_scores_itself_at_one(
     assert summary.hero_metric_values
     for value in summary.hero_metric_values.values():
         assert value == pytest.approx(1.0)
+
+
+def test_every_written_table_carries_the_run_identity_values(
+    staged_run: dict[str, Path],
+) -> None:
+    """Each written file's lineage values, against what compose_configs recorded."""
+    evaluate_impl(**staged_run)
+    identity = json.loads(
+        (staged_run["compose_configs_dir"].parent / "run_identity.json").read_text()
+    )
+    lineage = {
+        key: value
+        for key, value in identity.items()
+        if key not in TRAIN_IDENTITY_RECORD_FIELDS
+    }
+    written = sorted(staged_run["out_dir"].glob("*.parquet"))
+
+    assert lineage and written
+    for path in written:
+        frame = pd.read_parquet(path)
+        for column, value in lineage.items():
+            assert set(frame[column]) == {value}, (path.name, column)
 
 
 def test_the_manifest_lineage_is_the_identity_the_tables_are_stamped_with(

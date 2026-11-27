@@ -25,7 +25,6 @@ from fcstnyctaxi.lib.monthly_aggregation import (
     compute_actual_monthly_totals,
 )
 from fcstnyctaxi.lib.period_utils import assign_tiers, compute_series_weights
-from fcstnyctaxi.schemas.run_identity import TrainRunIdentity
 
 CHALLENGER = "model_a"
 BENCHMARK = "model_b"
@@ -164,14 +163,6 @@ def _grid(
     """Every frame a facet reads, each through its producer, over `snapshot`."""
     calendar = _calendar()
     raw = {role: _raw_cv_forecasts(model, snapshot) for role, model in models.items()}
-    identity = TrainRunIdentity(
-        git_hash="0" * 40,
-        feature_run_id="feature_run",
-        train_run_id="train-20250101t000000000000z",
-        panel_uri="gs://bucket/panel.parquet",
-        calendar_uri="gs://bucket/calendar.parquet",
-        additional_exog_uri="gs://bucket/exog.parquet",
-    )
     table = compute_evaluate_outputs(
         challenger_ms=_monthly_series(snapshot, raw["challenger"]),
         benchmark_ms=_monthly_series(snapshot, raw["benchmark"]),
@@ -179,7 +170,6 @@ def _grid(
         challenger_model=models["challenger"],
         benchmark_model=models["benchmark"],
         tier_labels=TIER_LABELS,
-        identity=identity,
     ).per_series_comparison
     weekly = line_grid.reindex_weeks(snapshot, calendar)
     return line_grid.GridData(

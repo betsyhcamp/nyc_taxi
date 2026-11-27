@@ -19,7 +19,6 @@ from fcstnyctaxi.core.train.evaluate_impl import (
     compute_evaluate_outputs,
 )
 from fcstnyctaxi.lib.fold_metrics import compute_wrmae_pooled_shares
-from fcstnyctaxi.schemas.run_identity import TrainRunIdentity
 
 CHALLENGER = "model_a"
 BENCHMARK = "model_b"
@@ -100,14 +99,6 @@ def _monthly_series(model: str) -> pd.DataFrame:
 
 def _evaluate(challenger_ms: pd.DataFrame, benchmark_ms: pd.DataFrame):
     """The producer's four tables over the two sidecars."""
-    identity = TrainRunIdentity(
-        git_hash="0" * 40,
-        feature_run_id="feature_run",
-        train_run_id="train-20250101t000000000000z",
-        panel_uri="gs://bucket/panel.parquet",
-        calendar_uri="gs://bucket/calendar.parquet",
-        additional_exog_uri="gs://bucket/exog.parquet",
-    )
     return compute_evaluate_outputs(
         challenger_ms=challenger_ms,
         benchmark_ms=benchmark_ms,
@@ -115,7 +106,6 @@ def _evaluate(challenger_ms: pd.DataFrame, benchmark_ms: pd.DataFrame):
         challenger_model=CHALLENGER,
         benchmark_model=BENCHMARK,
         tier_labels=TIER_LABELS,
-        identity=identity,
     )
 
 
