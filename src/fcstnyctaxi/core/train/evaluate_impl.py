@@ -1,6 +1,6 @@
 import json
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -10,12 +10,9 @@ import yaml
 
 from fcstnyctaxi.lib.column_checks import require_columns
 from fcstnyctaxi.lib.fold_metrics import (
-    compute_signed_bias_per_series,
-    compute_signed_bias_pooled,
-    compute_wape,
-    compute_weighted_signed_bias,
-    compute_wrmae_per_series,
-    compute_wrmae_pooled,
+    ABSOLUTE_METRIC_FNS,
+    METRIC_NAMES,
+    RELATIVE_METRIC_FNS,
 )
 from fcstnyctaxi.lib.period_utils import ORIGIN_TIME_UNIT, derive_horizon_label
 from fcstnyctaxi.lib.run_identity import require_unfinished_run
@@ -33,20 +30,6 @@ _PERIOD_KEYS = _SCORE_KEYS + ["predicted_fiscal_year_month"]
 
 GLOBAL_TIER = "global"
 """The aggregate row beside the tier partition, so never sum across `tier`."""
-# Two mappings rather than one adapter: the two call shapes below are real.
-_RELATIVE_METRIC_FNS: dict[
-    str, Callable[[pd.DataFrame, pd.DataFrame, str | None], float]
-] = {
-    "wrmae_pooled": compute_wrmae_pooled,
-    "wrmae_per_series": compute_wrmae_per_series,
-}
-_ABSOLUTE_METRIC_FNS: dict[str, Callable[[pd.DataFrame, str | None], float]] = {
-    "wape": compute_wape,
-    "weighted_signed_bias": compute_weighted_signed_bias,
-    "signed_bias_pooled": compute_signed_bias_pooled,
-    "signed_bias_per_series": compute_signed_bias_per_series,
-}
-_METRIC_NAMES = tuple(_RELATIVE_METRIC_FNS) + tuple(_ABSOLUTE_METRIC_FNS)
 
 # What the metric functions consume, once a side is narrowed to one forecast.
 # `horizon` rides along so a caller can score a summary-grain slice of a view.
@@ -450,15 +433,15 @@ def _score_folds(
                 if tier_value is None
                 else int((challenger_fold["tier"] == tier_value).sum()),
             }
-            for name, relative_fn in _RELATIVE_METRIC_FNS.items():
+            for name, relative_fn in RELATIVE_METRIC_FNS.items():
                 row[name] = relative_fn(challenger_fold, benchmark_fold, tier_value)
-            for name, absolute_fn in _ABSOLUTE_METRIC_FNS.items():
+            for name, absolute_fn in ABSOLUTE_METRIC_FNS.items():
                 row[name] = absolute_fn(challenger_fold, tier_value)
             rows.append(row)
 
     long = pd.DataFrame(rows).melt(
         id_vars=_FOLD_GRAIN + ["n_obs"],
-        value_vars=list(_METRIC_NAMES),
+        value_vars=list(METRIC_NAMES),
         var_name="metric",
         value_name="value",
     )

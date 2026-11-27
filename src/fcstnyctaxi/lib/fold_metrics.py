@@ -548,56 +548,36 @@ def compute_wrmae_by_progress(
     )
 
 
-def _wape_adapter(
-    challenger_df: pd.DataFrame,
-    benchmark_df: pd.DataFrame | None,
-    tier: str | None,
-) -> float:
-    """
-    Adapter needed since WAPE doesn't use a benchmark_df but needs a signature
-    consistent with WRMAE functions
-    """
-    return compute_wape(challenger_df, tier)
-
-
-_RELATIVE_METRICS: frozenset[str] = frozenset({"wrmae_pooled", "wrmae_per_series"})
-
-HERO_METRICS: dict[str, Callable[..., float]] = {
+# Two mappings rather than one adapter: the two call shapes below are real.
+RELATIVE_METRIC_FNS: dict[
+    str, Callable[[pd.DataFrame, pd.DataFrame, str | None], float]
+] = {
     "wrmae_pooled": compute_wrmae_pooled,
     "wrmae_per_series": compute_wrmae_per_series,
-    "wape": _wape_adapter,
 }
+"""Called with challenger, benchmark and tier. A metric needs a benchmark exactly
+when it is here."""
+ABSOLUTE_METRIC_FNS: dict[str, Callable[[pd.DataFrame, str | None], float]] = {
+    "wape": compute_wape,
+    "weighted_signed_bias": compute_weighted_signed_bias,
+    "signed_bias_pooled": compute_signed_bias_pooled,
+    "signed_bias_per_series": compute_signed_bias_per_series,
+}
+"""Called with challenger and tier."""
 
 
-def compute_hero_metric(
-    challenger_df: pd.DataFrame,
-    benchmark_df: pd.DataFrame | None,
-    metric_name: str,
-    target: str,
-) -> float:
-    """Filters to rows where horizon == target, then dispatches to
-    HERO_METRICS[metric_name].
-
-    target: 'horizon_1' | 'horizon_2' | ...
-    benchmark_df may be None when metric_name == 'wape'.
-    Raises ValueError for unknown metric_name or relative metric with benchmark_df=None.
-    """
-
-    if metric_name not in HERO_METRICS:
+def _disjoint_metric_names() -> tuple[str, ...]:
+    """Every metric name, refusing one in both maps. Raises rather than asserts,
+    since python -O strips asserts."""
+    shared = sorted(set(RELATIVE_METRIC_FNS) & set(ABSOLUTE_METRIC_FNS))
+    if shared:
         raise ValueError(
-            f"Called metric {metric_name} not in allowed hero metrics "
-            f"list. Allowed hero metrics are: {list(HERO_METRICS)}"
+            f"RELATIVE_METRIC_FNS and ABSOLUTE_METRIC_FNS both name {shared}: "
+            "evaluate scores both into one row, so one value would silently "
+            "overwrite the other."
         )
+    return tuple(RELATIVE_METRIC_FNS) + tuple(ABSOLUTE_METRIC_FNS)
 
-    if metric_name in _RELATIVE_METRICS and benchmark_df is None:
-        raise ValueError(
-            f"Metric {metric_name} is listed as a relative metric "
-            f"but benchmark_df not provided. Relative metrics must have a "
-            f"benchmark_df provided."
-        )
 
-    challenger_df = challenger_df[challenger_df["horizon"] == target]
-    if benchmark_df is not None:
-        benchmark_df = benchmark_df[benchmark_df["horizon"] == target]
-
-    return HERO_METRICS[metric_name](challenger_df, benchmark_df, None)
+# Through the check, so dropping the check drops the name evaluate imports.
+METRIC_NAMES = _disjoint_metric_names()

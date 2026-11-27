@@ -6,7 +6,8 @@ from fcstnyctaxi.lib.fold_metrics import (
     _FOLD_KEYS,
     _JOIN_KEYS,
     _PROGRESS_SKILL_COLS,
-    compute_hero_metric,
+    ABSOLUTE_METRIC_FNS,
+    _disjoint_metric_names,
     compute_signed_bias_per_series,
     compute_signed_bias_pooled,
     compute_wape,
@@ -563,84 +564,18 @@ def test_compute_weighted_signed_bias_negative_for_under_forecast():
 
 
 # ================================================
-# compute_hero_metric
+# The metric registry
 # ================================================
 
 
-def test_compute_hero_metric_unknown_metric_raises():
-    """Unknown metric_name -> ValueError naming the invalid key."""
-    with pytest.raises(ValueError, match="bad_metric"):
-        compute_hero_metric(pd.DataFrame(), None, "bad_metric", "horizon_1")
+def test_a_metric_name_in_both_maps_fails_the_import_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Scoring writes both families into one row, so a shared name overwrites one."""
+    monkeypatch.setitem(ABSOLUTE_METRIC_FNS, "wrmae_pooled", compute_wape)
 
-
-def test_compute_hero_metric_relative_metric_without_benchmark_raises(base_dfs):
-    """Relative metric with benchmark_df=None -> ValueError."""
-    challenger, _ = base_dfs
     with pytest.raises(ValueError, match="wrmae_pooled"):
-        compute_hero_metric(challenger, None, "wrmae_pooled", "horizon_1")
-    with pytest.raises(ValueError, match="wrmae_per_series"):
-        compute_hero_metric(challenger, None, "wrmae_per_series", "horizon_1")
-
-
-def test_compute_hero_metric_wape_without_benchmark_is_valid(base_dfs):
-    """WAPE does not require benchmark_df=None must not raise."""
-    challenger, _ = base_dfs
-    result = compute_hero_metric(challenger, None, "wape", "horizon_1")
-    np.testing.assert_allclose(result, 0.075, rtol=1e-7)
-
-
-def test_compute_hero_metric_horizon_filter_applied(base_dfs):
-    """Only rows matching target horizon passed to metric; other horizons ignored."""
-    challenger, benchmark = base_dfs
-
-    # Append horizon_2 rows with extreme errors. If not filtered, result would change
-    ch_extra = challenger.copy()
-    ch_extra["horizon"] = "horizon_2"
-    ch_extra["monthly_forecast"] = 9999.0
-
-    bm_extra = benchmark.copy()
-    bm_extra["horizon"] = "horizon_2"
-    bm_extra["monthly_forecast"] = 1.0
-
-    full_ch = pd.concat([challenger, ch_extra], ignore_index=True)
-    full_bm = pd.concat([benchmark, bm_extra], ignore_index=True)
-
-    # Correct filtering to horizon_1 -> same result as base fixture
-    result = compute_hero_metric(full_ch, full_bm, "wrmae_pooled", "horizon_1")
-    np.testing.assert_allclose(result, 0.5, rtol=1e-7)
-
-
-def test_compute_hero_metric_no_matching_horizon_returns_nan(base_dfs):
-    """target that matches no rows -> underlying function returns nan."""
-    challenger, benchmark = base_dfs
-    result = compute_hero_metric(challenger, benchmark, "wrmae_pooled", "horizon_99")
-    assert np.isnan(result)
-
-
-def test_compute_hero_metric_dispatches_wrmae_pooled(base_dfs):
-    """Dispatch result matches direct compute_wrmae_pooled call on same data."""
-    challenger, benchmark = base_dfs
-    direct = compute_wrmae_pooled(challenger, benchmark)
-    via_hero = compute_hero_metric(challenger, benchmark, "wrmae_pooled", "horizon_1")
-    np.testing.assert_allclose(via_hero, direct, rtol=1e-7)
-
-
-def test_compute_hero_metric_dispatches_wrmae_per_series(base_dfs):
-    """Dispatch result matches direct compute_wrmae_per_series call on same data."""
-    challenger, benchmark = base_dfs
-    direct = compute_wrmae_per_series(challenger, benchmark)
-    via_hero = compute_hero_metric(
-        challenger, benchmark, "wrmae_per_series", "horizon_1"
-    )
-    np.testing.assert_allclose(via_hero, direct, rtol=1e-7)
-
-
-def test_compute_hero_metric_dispatches_wape(base_dfs):
-    """Dispatch matches direct compute_wape; adapter ignores benchmark_df."""
-    challenger, benchmark = base_dfs
-    direct = compute_wape(challenger)
-    via_hero = compute_hero_metric(challenger, benchmark, "wape", "horizon_1")
-    np.testing.assert_allclose(via_hero, direct, rtol=1e-7)
+        _disjoint_metric_names()
 
 
 # ================================================

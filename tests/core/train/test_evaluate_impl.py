@@ -13,7 +13,6 @@ from fcstnyctaxi.core.train.evaluate_impl import (
     _FOLD_KEYS,
     _OUTPUT_FILENAMES,
     _PERIOD_KEYS,
-    _RELATIVE_METRIC_FNS,
     _SCORE_KEYS,
     GLOBAL_TIER,
     EvaluateOutputs,
@@ -28,7 +27,11 @@ from fcstnyctaxi.lib.config.bindings import (
     train_modeling_bindings,
 )
 from fcstnyctaxi.lib.config.composition import compose_config, save_config
-from fcstnyctaxi.lib.fold_metrics import compute_wape, compute_wrmae_pooled
+from fcstnyctaxi.lib.fold_metrics import (
+    RELATIVE_METRIC_FNS,
+    compute_wape,
+    compute_wrmae_pooled,
+)
 from fcstnyctaxi.lib.period_utils import ORIGIN_TIME_UNIT, derive_horizon_label
 from fcstnyctaxi.lib.storage_layout import composed_config_filename
 from fcstnyctaxi.lib.utils import get_project_root_dir
@@ -1040,7 +1043,7 @@ def test_the_challenger_outscores_the_benchmark_in_every_cell(
     models one forecast column reads as a clean 1.0 rather than as an error."""
     challenger = fold_metrics[fold_metrics["model"] == modeling.model_roles.challenger]
     relative = challenger.loc[
-        challenger["metric"].isin(_RELATIVE_METRIC_FNS), "value"
+        challenger["metric"].isin(RELATIVE_METRIC_FNS), "value"
     ].dropna()
 
     assert not relative.empty
@@ -1054,7 +1057,7 @@ def test_the_relative_metrics_are_nan_in_the_same_cells_for_both_models(
     reads 1.0 and the challenger reads nan is impossible under correct code."""
     roles = modeling.model_roles
     keys = ["horizon", "tier", "metric", *_FOLD_KEYS]
-    relative = fold_metrics[fold_metrics["metric"].isin(_RELATIVE_METRIC_FNS)]
+    relative = fold_metrics[fold_metrics["metric"].isin(RELATIVE_METRIC_FNS)]
 
     challenger = relative[relative["model"] == roles.challenger].set_index(keys)[
         "value"
