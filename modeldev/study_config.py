@@ -1,0 +1,429 @@
+"""The study config file's schema and its strict loader."""
+
+import itertools
+import math
+import re
+from datetime import date
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+import yaml
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+from yaml.representer import SafeRepresenter
+
+from fcstnyctaxi.lib.fold_metrics import METRIC_NAMES, RELATIVE_METRIC_FNS
+from fcstnyctaxi.schemas.config.train import EvaluationPeriods, ModelSettings
+from fcstnyctaxi.schemas.run_outputs import ADDITIONAL_EXOG_REQUIRED_COLUMNS
+
+# Strict here as well as at load, for direct construction; only the strict load call
+# reaches the nested EvaluationPeriods, a lax Train class.
+_SCHEMA = ConfigDict(frozen=True, extra="forbid", strict=True)
+_URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+_GCS_URI = re.compile(r"^gs://[^/]+/.+")
+
+
+class StudyInputs(BaseModel):
+    model_config = _SCHEMA
+
+    panel: str
+    calendar: str
+    additional_exog: str | None = None
+
+    @field_validator("panel", "calendar", "additional_exog")
+    @classmethod
+    def _is_a_gcs_uri_or_a_local_path(cls, location: str | None) -> str | None:
+        """Refuse a URI with no bucket, and any URL scheme but gs."""
+        if (
+            location is not None
+            and _URL_SCHEME.match(location)
+            and not _GCS_URI.match(location)
+        ):
+            raise ValueError(
+                f"{location!r} is neither gs://<bucket>/<path> nor a local path."
+            )
+        return location
+
+
+class StudyFeatures(BaseModel):
+    """``exog_features``, and the feature-engineering arguments as extra keys."""
+
+    model_config = ConfigDict(frozen=True, extra="allow", strict=True)
+
+    exog_features: list[str] = Field(default_factory=list)
+
+    @field_validator("exog_features")
+    @classmethod
+    def _are_selectable_by_trains_rule(cls, features: list[str]) -> list[str]:
+        """Train's own rule, by building the class that holds it."""
+        try:
+            ModelSettings(exog_features=features)
+        except ValidationError as error:
+            raise ValueError(str(error.errors()[0]["ctx"]["error"])) from None
+        return features
+
+    @property
+    def arguments(self) -> dict[str, Any]:
+        """The feature-engineering arguments, such as ``lags``."""
+        return dict(self.model_extra or {})
+
+
+class StudyModel(BaseModel):
+    model_config = _SCHEMA
+
+    name: str = Field(pattern=r"^[a-z0-9_]+$")
+    fit_predict_callable: str
+    fit_callable: str | None = None
+    save_callable: str | None = None
+    features: StudyFeatures
+    fixed_hyperparameters: dict[str, Any] = Field(default_factory=dict)
+
+
+def _require_a_range(low: float, high: float, log: bool) -> None:
+    """Refuse bounds holding a single value, or a log range reaching zero."""
+    if not low < high:
+        raise ValueError(
+            f"low {low} is not below high {high}; a single value belongs in "
+            "model.fixed_hyperparameters."
+        )
+    if log and low <= 0:
+        raise ValueError(f"log needs low above 0, and low is {low}.")
+
+
+class FloatRange(BaseModel):
+    model_config = _SCHEMA
+
+    type: Literal["float"]
+    low: float
+    high: float
+    log: bool = False
+
+    @model_validator(mode="after")
+    def _is_a_range(self) -> "FloatRange":
+        _require_a_range(self.low, self.high, self.log)
+        return self
+
+
+class IntRange(BaseModel):
+    model_config = _SCHEMA
+
+    type: Literal["int"]
+    low: int
+    high: int
+    log: bool = False
+
+    @model_validator(mode="after")
+    def _is_a_range(self) -> "IntRange":
+        _require_a_range(self.low, self.high, self.log)
+        return self
+
+
+def _listed_months(field: str, periods: EvaluationPeriods) -> list[int]:
+    """A window's start months, refused when null or not strictly increasing."""
+    months = periods.start_months
+    if months is None:
+        raise ValueError(f"{field}.start_months is null; a study lists its months.")
+    if any(later <= earlier for earlier, later in itertools.pairwise(months)):
+        raise ValueError(f"{field}.start_months {months} is not strictly increasing.")
+    return months
+
+
+class Objective(BaseModel):
+    model_config = _SCHEMA
+
+    metric: str = "wape"
+    horizon_weights: dict[str, float]
+
+    @field_validator("metric")
+    @classmethod
+    def _is_a_registry_metric(cls, metric: str) -> str:
+        if metric not in METRIC_NAMES:
+            raise ValueError(f"{metric!r} is not one of {list(METRIC_NAMES)}.")
+        return metric
+
+    @field_validator("horizon_weights")
+    @classmethod
+    def _weights_are_positive(cls, weights: dict[str, float]) -> dict[str, float]:
+        if not weights:
+            raise ValueError("is empty; weight at least one horizon.")
+        refused = {
+            key: weight
+            for key, weight in weights.items()
+            if not (math.isfinite(weight) and weight > 0)
+        }
+        if refused:
+            raise ValueError(f"{refused} must be finite and above zero.")
+        return weights
+
+
+class TpeSamplerSettings(BaseModel):
+    """Every TPE setting whose default differs between Optuna versions is required."""
+
+    model_config = _SCHEMA
+
+    name: Literal["tpe"]
+    seed: int
+    constant_liar: bool
+    multivariate: bool
+    n_startup_trials: int
+
+
+class RandomSamplerSettings(BaseModel):
+    model_config = _SCHEMA
+
+    name: Literal["random"]
+    seed: int
+
+
+class GridSamplerSettings(BaseModel):
+    model_config = _SCHEMA
+
+    name: Literal["grid"]
+    seed: int
+    grid: dict[str, list[float | int]]
+
+
+class StudyConfig(BaseModel):
+    """One study config file: everything that defines a study."""
+
+    model_config = _SCHEMA
+
+    inputs: StudyInputs
+    model: StudyModel
+    search_space: dict[
+        str, Annotated[FloatRange | IntRange, Field(discriminator="type")]
+    ]
+    validation_periods: EvaluationPeriods
+    test_periods: EvaluationPeriods | None = None
+    objective: Objective
+    reference_metrics: list[str] = ["wrmae_pooled", "signed_bias_pooled"]
+    sampler: Annotated[
+        TpeSamplerSettings | RandomSamplerSettings | GridSamplerSettings,
+        Field(discriminator="name"),
+    ]
+    pruner: Literal["wilcoxon", "median", "none"] = "wilcoxon"
+    n_trials: int = Field(default=100, gt=0)
+    fold_artifacts: Literal["none", "last", "last_per_month", "all"] | list[date] = (
+        "last_per_month"
+    )
+
+    @property
+    def needs_benchmark(self) -> bool:
+        """Whether a relative objective or reference metric needs a benchmark."""
+        return any(
+            name in RELATIVE_METRIC_FNS
+            for name in (self.objective.metric, *self.reference_metrics)
+        )
+
+    @field_validator("reference_metrics")
+    @classmethod
+    def _are_registry_metrics_named_once(cls, names: list[str]) -> list[str]:
+        unknown = [name for name in names if name not in METRIC_NAMES]
+        if unknown:
+            raise ValueError(f"{unknown} are not among {list(METRIC_NAMES)}.")
+        if len(set(names)) != len(names):
+            raise ValueError(f"{names} repeats a metric; name each once.")
+        return names
+
+    @field_validator("fold_artifacts")
+    @classmethod
+    def _explicit_dates_are_increasing(
+        cls, selection: str | list[date]
+    ) -> str | list[date]:
+        if isinstance(selection, list):
+            if not selection:
+                raise ValueError("is an empty list; name a date, or write none.")
+            if any(
+                later <= earlier for earlier, later in itertools.pairwise(selection)
+            ):
+                days = [day.isoformat() for day in selection]
+                raise ValueError(f"{days} is not strictly increasing.")
+        return selection
+
+    @model_validator(mode="after")
+    def _each_name_in_one_place(self) -> "StudyConfig":
+        places = {
+            "model.features": set(self.model.features.arguments),
+            "model.fixed_hyperparameters": set(self.model.fixed_hyperparameters),
+            "search_space": set(self.search_space),
+        }
+        for (first, first_names), (second, second_names) in itertools.combinations(
+            places.items(), 2
+        ):
+            shared = sorted(first_names & second_names)
+            if shared:
+                raise ValueError(
+                    f"{first} and {second} both name {shared}; name each once."
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _n_jobs_is_not_searched(self) -> "StudyConfig":
+        if "n_jobs" in self.search_space:
+            raise ValueError(
+                "search_space.n_jobs is searched; fix it at 1 in "
+                "model.fixed_hyperparameters, since more threads make a fit "
+                "irreproducible."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _additional_exog_features_have_their_input(self) -> "StudyConfig":
+        needed = sorted(
+            set(self.model.features.exog_features)
+            & set(ADDITIONAL_EXOG_REQUIRED_COLUMNS)
+        )
+        if needed and self.inputs.additional_exog is None:
+            raise ValueError(
+                f"model.features.exog_features names {needed}, from the additional "
+                "exogenous file, and inputs.additional_exog is not set."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _windows_are_listed_ordered_and_aligned(self) -> "StudyConfig":
+        validation = _listed_months("validation_periods", self.validation_periods)
+        if self.test_periods is None:
+            return self
+        test = _listed_months("test_periods", self.test_periods)
+        horizon = self.validation_periods.forecast_horizon_months
+        if self.test_periods.forecast_horizon_months != horizon:
+            raise ValueError(
+                f"test_periods.forecast_horizon_months is "
+                f"{self.test_periods.forecast_horizon_months}, and validation's is "
+                f"{horizon}; one objective scores one set of horizons."
+            )
+        if test[0] <= validation[-1]:
+            raise ValueError(
+                f"test_periods.start_months begins at {test[0]}, not after "
+                f"validation's last start month, {validation[-1]}."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _horizon_weights_name_scored_horizons(self) -> "StudyConfig":
+        horizons = self.validation_periods.forecast_horizon_months
+        allowed = {f"horizon_{h}" for h in range(1, horizons + 1)}
+        unknown = sorted(set(self.objective.horizon_weights) - allowed)
+        if unknown:
+            raise ValueError(
+                f"objective.horizon_weights names {unknown}; the windows score "
+                f"{sorted(allowed)}."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _reference_metrics_leave_out_the_objective(self) -> "StudyConfig":
+        """Evaluate refuses a metric named twice, so the overlap is refused at load."""
+        metric = self.objective.metric
+        if metric not in self.reference_metrics:
+            return self
+        if "reference_metrics" in self.model_fields_set:
+            raise ValueError(
+                f"reference_metrics names objective.metric {metric!r}, which is "
+                "scored already; remove it from reference_metrics."
+            )
+        raise ValueError(
+            f"objective.metric {metric!r} is among the default reference_metrics "
+            f"{self.reference_metrics}; list reference_metrics without it."
+        )
+
+    @model_validator(mode="after")
+    def _grid_matches_the_search_space(self) -> "StudyConfig":
+        """Optuna only warns on an out-of-range grid value, and runs it."""
+        if not isinstance(self.sampler, GridSamplerSettings):
+            return self
+        grid = self.sampler.grid
+        if set(grid) != set(self.search_space):
+            raise ValueError(
+                f"sampler.grid names {sorted(grid)} and search_space names "
+                f"{sorted(self.search_space)}; they must match."
+            )
+        for name, values in grid.items():
+            space = self.search_space[name]
+            if not values:
+                raise ValueError(f"sampler.grid.{name} is empty.")
+            if len(set(values)) != len(values):
+                raise ValueError(f"sampler.grid.{name} {values} repeats a value.")
+            if isinstance(space, IntRange) and any(
+                isinstance(value, float) for value in values
+            ):
+                raise ValueError(
+                    f"sampler.grid.{name} {values} holds a float, and "
+                    f"search_space.{name} is an int range."
+                )
+            outside = [
+                value for value in values if not space.low <= value <= space.high
+            ]
+            if outside:
+                raise ValueError(
+                    f"sampler.grid.{name} holds {outside}, outside "
+                    f"search_space.{name}'s [{space.low}, {space.high}]."
+                )
+        return self
+
+
+def _is_numeric_text(value: Any) -> bool:
+    """Text Python reads as a number, ``inf`` included, which YAML spells ``.inf``."""
+    if not isinstance(value, str):
+        return False
+    try:
+        float(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _numeric_text_error(path: str, text: str) -> ValueError:
+    """Unquote a quoted number; respell one YAML's float rule left as text."""
+    if not isinstance(yaml.safe_load(text), str):
+        return ValueError(
+            f"{path} is the text {text!r}, a number once unquoted: drop the quotes."
+        )
+    number = float(text)
+    # An integer's float spelling would fail an int field.
+    spelling = (
+        str(int(number))
+        if number.is_integer()
+        else SafeRepresenter().represent_float(number).value
+    )
+    return ValueError(
+        f"{path} is the text {text!r}: write {spelling}, since YAML reads a float "
+        "only with a dot and a signed exponent."
+    )
+
+
+def _refuse_numeric_text(value: Any, path: str) -> None:
+    """Refuse numeric text anywhere in the parsed file, ``Any`` fields included."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _refuse_numeric_text(item, f"{path}.{key}" if path else str(key))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _refuse_numeric_text(item, f"{path}[{index}]")
+    elif _is_numeric_text(value):
+        raise _numeric_text_error(path, value)
+
+
+def load_study_config(path: Path) -> StudyConfig:
+    """Load and validate a study config file, strictly.
+
+    Args:
+        path: The study config file.
+
+    Raises:
+        ValueError: If a value is text that parses as a number.
+        ValidationError: If the file does not satisfy ``StudyConfig``.
+
+    Returns:
+        StudyConfig: The validated study.
+    """
+    data = yaml.safe_load(path.read_text())
+    _refuse_numeric_text(data, "")
+    return StudyConfig.model_validate(data, strict=True)
