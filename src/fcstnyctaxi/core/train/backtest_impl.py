@@ -173,7 +173,7 @@ def compute_backtest_outputs(
     modeling: TrainModelingConfig,
     ts_df: pd.DataFrame,
     calendar_df: pd.DataFrame,
-    additional_exog_df: pd.DataFrame,
+    additional_exog_df: pd.DataFrame | None,
     exog_features: tuple[str, ...],
 ) -> BacktestOutputs:
     """Run the composable fold loop for one model config.
@@ -187,9 +187,10 @@ def compute_backtest_outputs(
         ts_df: The trimmed weekly panel.
         calendar_df: The trimmed fiscal calendar, read here as a dimension table.
         additional_exog_df: The trimmed exogenous features file, which drives the
-            assembled frame's row set.
+            assembled frame's row set. None for a run with no such file.
         exog_features: Columns this model consumes, from either contract and from
-            its `model_settings` entry. Empty for a model that takes none.
+            its `model_settings` entry. Empty for a model that takes none, which
+            then receives no frame.
 
     Raises:
         ValueError: If origins repeat, if the fold count disagrees with the
@@ -225,9 +226,14 @@ def compute_backtest_outputs(
     fraction_by_origin = calendar_df.set_index("ds")["origin_month_fraction_elapsed"]
 
     # Once, not per fold: the file must carry every series and span the dates every
-    # fold predicts into. The model's feature set is decided here.
-    exog_df = build_exog_frame(
-        ts_df, calendar_df, additional_exog_df, exog_features=exog_features
+    # fold predicts into. The model's feature set is decided here. None for a model
+    # with no features: MLForecast raises on a frame holding only the keys.
+    exog_df = (
+        build_exog_frame(
+            ts_df, calendar_df, additional_exog_df, exog_features=exog_features
+        )
+        if exog_features
+        else None
     )
 
     for fold_idx, (fold_id, splits) in enumerate(cv_folds.items()):

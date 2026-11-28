@@ -72,8 +72,8 @@ _SERIES = {"a": 10.0, "b": 5.0, "c": 1.0}
 _fit_calls: list[int] = []
 """One entry per fake-model call, so a test can assert no fold ran."""
 
-_exog_columns_seen: list[list[str]] = []
-"""The columns each fake-model call was handed, so a test can assert the trim."""
+_exog_columns_seen: list[list[str] | None] = []
+"""The columns each fake-model call was handed, or None for no frame."""
 
 
 @pytest.fixture(autouse=True)
@@ -84,22 +84,19 @@ def _reset_fit_calls() -> None:
 
 
 def _fake_model_callable(
-    train_df: pd.DataFrame, horizon: int, future_x_df: pd.DataFrame, **kwargs: Any
+    train_df: pd.DataFrame,
+    horizon: int,
+    future_x_df: pd.DataFrame | None = None,
+    **kwargs: Any,
 ) -> pd.DataFrame:
     """Repeat each series' last observed value, and record that a fold ran."""
     _fit_calls.append(horizon)
-    _exog_columns_seen.append(list(future_x_df.columns))
-
-    last_ds = train_df["ds"].max()
-    # drop_duplicates before head: future_x_df is keyed (unique_id, ds), so taking
-    # rows would return one date repeated rather than `horizon` distinct dates.
-    future = (
-        future_x_df.loc[future_x_df["ds"] > last_ds, "ds"]
-        .drop_duplicates()
-        .sort_values()
-        .head(horizon)
-        .tolist()
+    _exog_columns_seen.append(
+        None if future_x_df is None else list(future_x_df.columns)
     )
+
+    weeks = pd.date_range(train_df["ds"].max(), periods=horizon + 1, freq="W-SUN")
+    future = weeks[1:].tolist()
     last_value = train_df.sort_values("ds").groupby("unique_id")["y"].last()
     ids = sorted(train_df["unique_id"].unique())
 
@@ -233,6 +230,25 @@ def test_only_the_configured_columns_reach_the_model(
     )
 
     assert _exog_columns_seen == [["unique_id", "ds", *selected]]
+
+
+def test_a_model_with_no_features_is_handed_no_frame(
+    ts_df: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    exog_file_df: pd.DataFrame,
+    modeling: TrainModelingConfig,
+) -> None:
+    """MLForecast raises on a frame holding only the keys, so none is sent."""
+    compute_backtest_outputs(
+        cfg=_cfg(_TWO_ORIGINS),
+        modeling=modeling,
+        ts_df=ts_df,
+        calendar_df=calendar_df,
+        additional_exog_df=exog_file_df,
+        exog_features=_NO_EXOG,
+    )
+
+    assert _exog_columns_seen == [None] * len(_TWO_ORIGINS)
 
 
 # ================================================

@@ -319,3 +319,103 @@ def test_a_ds_unit_mismatch_merges_rather_than_raising(
     )
 
     assert len(exog_df) == len(microseconds)
+
+
+# ================================================
+# No additional file: every panel series over every calendar date
+# ================================================
+
+_CALENDAR_FEATURES = ("fiscal_week_of_month", "count_workdays")
+
+
+def _stopped_panel() -> pd.DataFrame:
+    """Series 10 over every panel week; series 20 stops after two, as a closing
+    series does."""
+    full = _panel({10: 0, 20: 0})
+    keep = (full["unique_id"] == 10) | (full["ds"] <= _PANEL_WEEKS[1])
+    return full[keep].reset_index(drop=True)
+
+
+def test_without_a_file_every_series_spans_every_calendar_date(
+    calendar_df: pd.DataFrame,
+) -> None:
+    """MLForecast forecasts each series from its own last date, so a stopped series
+    needs rows past it."""
+    panel = _stopped_panel()
+    last_by_series = panel.groupby("unique_id")["ds"].max()
+    # Self-check: one series stops before the panel does.
+    assert last_by_series.min() < last_by_series.max()
+
+    exog_df = build_exog_frame(
+        panel, calendar_df, None, exog_features=_CALENDAR_FEATURES
+    )
+
+    assert set(exog_df["unique_id"]) == set(panel["unique_id"])
+    for _, dates in exog_df.groupby("unique_id")["ds"]:
+        assert set(dates) == set(calendar_df["ds"])
+    assert not exog_df[list(_CALENDAR_FEATURES)].isna().any().any()
+
+
+def test_without_a_file_a_feature_only_the_file_carries_raises(
+    rectangular_panel: pd.DataFrame, calendar_df: pd.DataFrame
+) -> None:
+    """Selected from nothing, it would be a KeyError naming no artifact."""
+    with pytest.raises(ValueError, match=r"\['week_sin'\] come from the additional"):
+        build_exog_frame(rectangular_panel, calendar_df, None, exog_features=_FEATURES)
+
+
+def test_without_a_file_a_repeated_calendar_date_raises(
+    rectangular_panel: pd.DataFrame, calendar_df: pd.DataFrame
+) -> None:
+    """The grid takes its dates from the calendar, so a repeat doubles a row."""
+    duplicated = pd.concat([calendar_df, calendar_df.iloc[[2]]], ignore_index=True)
+
+    with pytest.raises(ValueError, match="repeats ds"):
+        build_exog_frame(
+            rectangular_panel, duplicated, None, exog_features=_CALENDAR_FEATURES
+        )
+
+
+def test_without_a_file_a_duplicate_assembled_key_raises(
+    rectangular_panel: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reachable only past the calendar check, which sees the same repeat first."""
+    monkeypatch.setattr(
+        "fcstnyctaxi.lib.exog._require_unique_calendar_dates", _accept_anything
+    )
+    duplicated = pd.concat([calendar_df, calendar_df.iloc[[2]]], ignore_index=True)
+
+    with pytest.raises(ValueError, match="duplicate key row"):
+        build_exog_frame(
+            rectangular_panel, duplicated, None, exog_features=_CALENDAR_FEATURES
+        )
+
+
+def test_without_a_file_a_join_that_changes_the_panels_row_count_raises(
+    rectangular_panel: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The backstop behind both key checks, so reachable only past them."""
+    for guard in ("_require_unique_calendar_dates", "_require_unique_exog_keys"):
+        monkeypatch.setattr(f"fcstnyctaxi.lib.exog.{guard}", _accept_anything)
+    duplicated = pd.concat([calendar_df, calendar_df.iloc[[2]]], ignore_index=True)
+
+    with pytest.raises(ValueError, match="changed the panel"):
+        build_exog_frame(
+            rectangular_panel, duplicated, None, exog_features=_CALENDAR_FEATURES
+        )
+
+
+def test_without_a_file_a_calendar_missing_a_panel_week_raises(
+    rectangular_panel: pd.DataFrame, calendar_df: pd.DataFrame
+) -> None:
+    """The grid covers the panel only where the calendar does."""
+    gapped = calendar_df[calendar_df["ds"] != _PANEL_WEEKS[1]]
+
+    with pytest.raises(ValueError, match="no exogenous values"):
+        build_exog_frame(
+            rectangular_panel, gapped, None, exog_features=_CALENDAR_FEATURES
+        )
