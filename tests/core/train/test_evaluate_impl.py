@@ -865,6 +865,24 @@ def test_a_sidecar_without_the_origin_fraction_still_builds(
     assert base["origin_month_fraction_elapsed"].notna().all()
 
 
+@pytest.mark.parametrize("side", ["challenger", "benchmark"])
+def test_a_sidecar_missing_a_column_is_named(
+    challenger_ms: pd.DataFrame,
+    benchmark_ms: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    modeling: TrainModelingConfig,
+    side: str,
+) -> None:
+    """A bare KeyError would not say which sidecar lacks the column."""
+    frames = {"challenger": challenger_ms, "benchmark": benchmark_ms}
+    frames[side] = frames[side].drop(columns=["series_weight"])
+
+    with pytest.raises(
+        ValueError, match=f"{side} monthly_series is missing required columns"
+    ):
+        _base(frames["challenger"], frames["benchmark"], calendar_df, modeling)
+
+
 @pytest.mark.parametrize(
     ("duplicated_in", "side"), [("challenger_ms", "left"), ("benchmark_ms", "right")]
 )
