@@ -56,13 +56,6 @@ _MONTHLY_SERIES_COLUMNS = _JOIN_KEYS + [
     "monthly_forecast",
     "actual_monthly_total",
 ]
-# The benchmark contributes its forecast plus the three columns both sides share.
-_BENCHMARK_COLUMNS = _JOIN_KEYS + [
-    "monthly_forecast",
-    "tier",
-    "series_weight",
-    "actual_monthly_total",
-]
 
 _SHARED_COLUMNS = ["tier", "series_weight", "actual_monthly_total"]
 
@@ -265,14 +258,13 @@ def _require_unique_keys(challenger: pd.DataFrame) -> None:
 
 def _prepare_side(
     monthly_series: pd.DataFrame,
-    columns: list[str],
     present: tuple[str, ...],
     forecast_column: str,
 ) -> pd.DataFrame:
     """One sidecar's columns, ordered tiers, and its forecast as the wide frame
     names it. Origins normalized here: a merged key takes the left's unit."""
     return (
-        monthly_series[columns]
+        monthly_series[_MONTHLY_SERIES_COLUMNS]
         .assign(
             forecast_origin_date=monthly_series["forecast_origin_date"].astype(
                 f"datetime64[{ORIGIN_TIME_UNIT}]"
@@ -392,20 +384,20 @@ def _build_base_frame(
     tiers = [challenger_ms["tier"]]
     if benchmark is not None:
         require_columns(
-            benchmark.monthly_series, _BENCHMARK_COLUMNS, "benchmark monthly_series"
+            benchmark.monthly_series,
+            _MONTHLY_SERIES_COLUMNS,
+            "benchmark monthly_series",
         )
         tiers.append(benchmark.monthly_series["tier"])
     present = present_tier_labels(pd.concat(tiers, ignore_index=True), tier_labels)
 
-    base = _prepare_side(
-        challenger_ms, _MONTHLY_SERIES_COLUMNS, present, "monthly_forecast_ch"
-    )
+    base = _prepare_side(challenger_ms, present, "monthly_forecast_ch")
     if benchmark is None:
         _require_unique_keys(base)
         columns = _UNBENCHMARKED_FRAME_COLUMNS
     else:
         benchmark_side = _prepare_side(
-            benchmark.monthly_series, _BENCHMARK_COLUMNS, present, "monthly_forecast_bm"
+            benchmark.monthly_series, present, "monthly_forecast_bm"
         )
         base = _join_benchmark(base, benchmark_side, benchmark.model)
         columns = _BASE_FRAME_COLUMNS
