@@ -15,10 +15,11 @@ from streamlit.testing.v1 import AppTest
 from dashboard.shared import palette
 from dashboard.train import contribution
 from fcstnyctaxi.core.train.evaluate_impl import (
+    Benchmark,
     _hero_metric_values,
     compute_evaluate_outputs,
 )
-from fcstnyctaxi.lib.fold_metrics import compute_wrmae_pooled_shares
+from fcstnyctaxi.lib.fold_metrics import METRIC_NAMES, compute_wrmae_pooled_shares
 
 CHALLENGER = "model_a"
 BENCHMARK = "model_b"
@@ -101,11 +102,11 @@ def _evaluate(challenger_ms: pd.DataFrame, benchmark_ms: pd.DataFrame):
     """The producer's four tables over the two sidecars."""
     return compute_evaluate_outputs(
         challenger_ms=challenger_ms,
-        benchmark_ms=benchmark_ms,
         calendar_df=_calendar(),
         challenger_model=CHALLENGER,
-        benchmark_model=BENCHMARK,
         tier_labels=TIER_LABELS,
+        metric_names=METRIC_NAMES,
+        benchmark=Benchmark(monthly_series=benchmark_ms, model=BENCHMARK),
     )
 
 

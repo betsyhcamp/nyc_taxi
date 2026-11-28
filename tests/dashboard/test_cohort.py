@@ -14,7 +14,12 @@ from streamlit.testing.v1 import AppTest
 
 from dashboard.shared import palette
 from dashboard.train import cohort
-from fcstnyctaxi.core.train.evaluate_impl import GLOBAL_TIER, compute_evaluate_outputs
+from fcstnyctaxi.core.train.evaluate_impl import (
+    GLOBAL_TIER,
+    Benchmark,
+    compute_evaluate_outputs,
+)
+from fcstnyctaxi.lib.fold_metrics import METRIC_NAMES
 from fcstnyctaxi.lib.origin_modeling_table.builders import enumerate_origins
 
 CHALLENGER = "model_a"
@@ -95,11 +100,11 @@ def _fold_metrics(benchmark_ms: pd.DataFrame, calendar: pd.DataFrame) -> pd.Data
     """The producer's fold metrics over the challenger's sidecar and this one."""
     outputs = compute_evaluate_outputs(
         challenger_ms=_monthly_series(CHALLENGER),
-        benchmark_ms=benchmark_ms,
         calendar_df=calendar,
         challenger_model=CHALLENGER,
-        benchmark_model=BENCHMARK,
         tier_labels=TIER_LABELS,
+        metric_names=METRIC_NAMES,
+        benchmark=Benchmark(monthly_series=benchmark_ms, model=BENCHMARK),
     )
     frame = outputs.fold_metrics
     return frame.assign(horizon=frame["horizon"].astype(str))

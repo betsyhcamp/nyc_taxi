@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 import yaml
 from finished_run import file_bytes, finish_run
+from pandas.testing import assert_frame_equal
 
 from fcstnyctaxi.core.train.evaluate_impl import (
     _FOLD_KEYS,
@@ -15,6 +16,7 @@ from fcstnyctaxi.core.train.evaluate_impl import (
     _PERIOD_KEYS,
     _SCORE_KEYS,
     GLOBAL_TIER,
+    Benchmark,
     EvaluateOutputs,
     _build_base_frame,
     _model_view,
@@ -28,6 +30,8 @@ from fcstnyctaxi.lib.config.bindings import (
 )
 from fcstnyctaxi.lib.config.composition import compose_config, save_config
 from fcstnyctaxi.lib.fold_metrics import (
+    ABSOLUTE_METRIC_FNS,
+    METRIC_NAMES,
     RELATIVE_METRIC_FNS,
     compute_wape,
     compute_wrmae_pooled,
@@ -637,15 +641,18 @@ def _base(
     benchmark_ms: pd.DataFrame,
     calendar_df: pd.DataFrame,
     modeling: TrainModelingConfig,
+    *,
+    benchmark_model: str | None = None,
     **overrides: object,
 ) -> pd.DataFrame:
     """_build_base_frame on the fixture, any argument replaceable by name."""
+    if benchmark_model is None:
+        benchmark_model = modeling.model_roles.benchmark
     kwargs: dict[str, object] = {
         "challenger_ms": challenger_ms,
-        "benchmark_ms": benchmark_ms,
+        "benchmark": Benchmark(monthly_series=benchmark_ms, model=benchmark_model),
         "calendar_df": calendar_df,
         "challenger_model": modeling.model_roles.challenger,
-        "benchmark_model": modeling.model_roles.benchmark,
         "tier_labels": tuple(modeling.tiering.tier_labels),
     }
     return _build_base_frame(**{**kwargs, **overrides})
@@ -984,6 +991,7 @@ def fold_metrics(
         base_frame,
         challenger_model=modeling.model_roles.challenger,
         benchmark_model=modeling.model_roles.benchmark,
+        metric_names=METRIC_NAMES,
     )
 
 
@@ -1166,7 +1174,12 @@ def test_one_model_name_over_two_different_forecasts_raises(
     )
 
     with pytest.raises(ValueError, match="both roles name"):
-        _score_folds(base, challenger_model=name, benchmark_model=name)
+        _score_folds(
+            base,
+            challenger_model=name,
+            benchmark_model=name,
+            metric_names=METRIC_NAMES,
+        )
 
 
 def test_one_model_in_both_roles_scores_once(
@@ -1181,7 +1194,12 @@ def test_one_model_in_both_roles_scores_once(
         challenger_ms, challenger_ms, calendar_df, modeling, benchmark_model=name
     )
 
-    scored = _score_folds(base, challenger_model=name, benchmark_model=name)
+    scored = _score_folds(
+        base,
+        challenger_model=name,
+        benchmark_model=name,
+        metric_names=METRIC_NAMES,
+    )
 
     assert set(scored["model"]) == {name}
     assert not scored.duplicated(
@@ -1208,11 +1226,13 @@ def outputs(
     """One run of the pure function, shared by the assertions below."""
     return compute_evaluate_outputs(
         challenger_ms=challenger_ms,
-        benchmark_ms=benchmark_ms,
         calendar_df=calendar_df,
         challenger_model=modeling.model_roles.challenger,
-        benchmark_model=modeling.model_roles.benchmark,
         tier_labels=tuple(modeling.tiering.tier_labels),
+        metric_names=METRIC_NAMES,
+        benchmark=Benchmark(
+            monthly_series=benchmark_ms, model=modeling.model_roles.benchmark
+        ),
     )
 
 
@@ -1405,6 +1425,180 @@ def test_tier_survives_the_derivations_as_an_ordered_categorical(
         assert tier.cat.ordered
         assert categories[0] == GLOBAL_TIER
         assert categories != sorted(categories)
+
+
+# ================================================
+# A named list of metrics, with or without a benchmark
+# ================================================
+
+
+def _alone(
+    challenger_ms: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    modeling: TrainModelingConfig,
+) -> pd.DataFrame:
+    """_build_base_frame on the challenger alone, as a study without a benchmark."""
+    return _build_base_frame(
+        challenger_ms=challenger_ms,
+        benchmark=None,
+        calendar_df=calendar_df,
+        challenger_model=modeling.model_roles.challenger,
+        tier_labels=tuple(modeling.tiering.tier_labels),
+    )
+
+
+@pytest.mark.parametrize(
+    ("metric_names", "benchmarked", "message"),
+    [
+        ((), True, "is empty"),
+        (("wape", "wape"), True, r"repeats \['wape'\]"),
+        (("wape", "not_a_metric"), True, r"\['not_a_metric'\] are not metrics"),
+        (("wape", "wrmae_pooled"), False, r"\['wrmae_pooled'\] compare a model"),
+    ],
+    ids=["empty", "repeated", "unknown", "relative_without_benchmark"],
+)
+def test_a_metric_list_scoring_cannot_honor_is_refused(
+    challenger_ms: pd.DataFrame,
+    benchmark_ms: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    modeling: TrainModelingConfig,
+    metric_names: tuple[str, ...],
+    benchmarked: bool,
+    message: str,
+) -> None:
+    """Each would otherwise fail partway through scoring, or silently score nothing."""
+    benchmark = Benchmark(
+        monthly_series=benchmark_ms, model=modeling.model_roles.benchmark
+    )
+
+    with pytest.raises(ValueError, match=message):
+        compute_evaluate_outputs(
+            challenger_ms=challenger_ms,
+            calendar_df=calendar_df,
+            challenger_model=modeling.model_roles.challenger,
+            tier_labels=tuple(modeling.tiering.tier_labels),
+            metric_names=metric_names,
+            benchmark=benchmark if benchmarked else None,
+        )
+
+
+def _refuse(*args: object, **kwargs: object) -> float:
+    """Stands in for a metric nobody asked for."""
+    raise AssertionError("a metric outside metric_names was computed")
+
+
+def test_a_metric_outside_the_list_is_never_computed(
+    challenger_ms: pd.DataFrame,
+    benchmark_ms: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    modeling: TrainModelingConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Computing every metric and filtering would cost each trial full scoring."""
+    for registry in (RELATIVE_METRIC_FNS, ABSOLUTE_METRIC_FNS):
+        for name in list(registry):
+            if name != "wape":
+                monkeypatch.setitem(registry, name, _refuse)
+
+    outputs = compute_evaluate_outputs(
+        challenger_ms=challenger_ms,
+        calendar_df=calendar_df,
+        challenger_model=modeling.model_roles.challenger,
+        tier_labels=tuple(modeling.tiering.tier_labels),
+        metric_names=("wape",),
+        benchmark=Benchmark(
+            monthly_series=benchmark_ms, model=modeling.model_roles.benchmark
+        ),
+    )
+
+    assert set(outputs.fold_metrics["metric"]) == {"wape"}
+
+
+def test_without_a_benchmark_the_challenger_scores_as_it_does_beside_one(
+    outputs: EvaluateOutputs,
+    challenger_ms: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    modeling: TrainModelingConfig,
+) -> None:
+    """Dropping the benchmark must remove its rows and columns, not move a score."""
+    challenger = modeling.model_roles.challenger
+    absolute = tuple(ABSOLUTE_METRIC_FNS)
+    alone = compute_evaluate_outputs(
+        challenger_ms=challenger_ms,
+        calendar_df=calendar_df,
+        challenger_model=challenger,
+        tier_labels=tuple(modeling.tiering.tier_labels),
+        metric_names=absolute,
+        benchmark=None,
+    )
+
+    assert set(alone.fold_metrics["model"]) == {challenger}
+    for table in ("fold_metrics", "period_metrics", "summary_metrics"):
+        beside = getattr(outputs, table)
+        expected = beside[
+            (beside["model"] == challenger) & beside["metric"].isin(absolute)
+        ].reset_index(drop=True)
+        assert not expected.empty
+        assert_frame_equal(getattr(alone, table), expected, check_exact=True)
+    assert_frame_equal(
+        alone.per_series_comparison,
+        outputs.per_series_comparison.drop(
+            columns=["monthly_forecast_bm", "_merge", "benchmark_model"]
+        ),
+        check_exact=True,
+    )
+
+
+def test_without_a_benchmark_a_duplicated_key_raises(
+    challenger_ms: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    modeling: TrainModelingConfig,
+) -> None:
+    """With no join there is no validate, and a repeated row agrees with itself."""
+    doubled = pd.concat([challenger_ms, challenger_ms.iloc[[0]]], ignore_index=True)
+
+    with pytest.raises(ValueError, match="repeat an origin, month and series"):
+        _alone(doubled, calendar_df, modeling)
+
+
+@pytest.mark.parametrize(
+    "column", ["monthly_forecast", "actual_monthly_total", "series_weight"]
+)
+def test_without_a_benchmark_a_null_input_raises(
+    challenger_ms: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    modeling: TrainModelingConfig,
+    column: str,
+) -> None:
+    """The fold reductions would read it as zero, with no benchmark beside it."""
+    with pytest.raises(ValueError, match=f"null '{column}"):
+        _alone(_changed(challenger_ms, column, np.nan), calendar_df, modeling)
+
+
+def test_without_a_benchmark_an_origin_absent_from_the_calendar_raises(
+    challenger_ms: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    modeling: TrainModelingConfig,
+) -> None:
+    """derive_horizon_label emits horizon_nan on a null rather than raising."""
+    origin = challenger_ms["forecast_origin_date"].iloc[0]
+    trimmed = calendar_df[calendar_df["ds"] != origin.as_unit("us")]
+
+    with pytest.raises(ValueError, match="absent from the calendar"):
+        _alone(challenger_ms, trimmed, modeling)
+
+
+def test_without_a_benchmark_a_tier_outside_the_vocabulary_raises(
+    challenger_ms: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    modeling: TrainModelingConfig,
+) -> None:
+    """The tiers come from the challenger alone, and still must be a prefix."""
+    relabeled = challenger_ms.assign(tier=challenger_ms["tier"].astype(str))
+    relabeled.loc[relabeled.index[0], "tier"] = "enormous"
+
+    with pytest.raises(ValueError, match="not a prefix"):
+        _alone(relabeled, calendar_df, modeling)
 
 
 # ================================================

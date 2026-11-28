@@ -18,7 +18,8 @@ from streamlit.testing.v1 import AppTest
 from dashboard.shared import axes, palette
 from dashboard.train import line_grid
 from fcstnyctaxi.core.train import backtest_impl
-from fcstnyctaxi.core.train.evaluate_impl import compute_evaluate_outputs
+from fcstnyctaxi.core.train.evaluate_impl import Benchmark, compute_evaluate_outputs
+from fcstnyctaxi.lib.fold_metrics import METRIC_NAMES
 from fcstnyctaxi.lib.monthly_aggregation import (
     attach_tier_and_weight,
     build_monthly_forecast_vs_actual,
@@ -165,11 +166,14 @@ def _grid(
     raw = {role: _raw_cv_forecasts(model, snapshot) for role, model in models.items()}
     table = compute_evaluate_outputs(
         challenger_ms=_monthly_series(snapshot, raw["challenger"]),
-        benchmark_ms=_monthly_series(snapshot, raw["benchmark"]),
         calendar_df=calendar,
         challenger_model=models["challenger"],
-        benchmark_model=models["benchmark"],
         tier_labels=TIER_LABELS,
+        metric_names=METRIC_NAMES,
+        benchmark=Benchmark(
+            monthly_series=_monthly_series(snapshot, raw["benchmark"]),
+            model=models["benchmark"],
+        ),
     ).per_series_comparison
     weekly = line_grid.reindex_weeks(snapshot, calendar)
     return line_grid.GridData(
