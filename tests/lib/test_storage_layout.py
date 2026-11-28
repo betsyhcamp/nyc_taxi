@@ -124,9 +124,9 @@ def test_build_run_root_raises_on_unknown_slice() -> None:
         build_run_root("b", "dev", "training", "R")  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("slice_name", ["feature", "train", "inference"])
+@pytest.mark.parametrize("slice_name", ["feature", "train", "inference", "modeldev"])
 def test_every_slice_builds_a_run_root(slice_name: SliceName) -> None:
-    """Training is one slice of three, so a guard admitting it alone fails two."""
+    """Training is one slice of four, so a guard admitting it alone fails three."""
     assert build_run_root("b", "dev", slice_name, "R") == f"gs://b/dev/{slice_name}/R/"
 
 
