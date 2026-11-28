@@ -24,11 +24,8 @@ def lightgbm_weekly_fit(
 ) -> MLForecast:
     """Fit a recursive LightGBM MLForecast on the panel it is handed.
 
-    No ``**kwargs``, unlike the fit-predict callables: those carry it because
-    tsbricks' ``resolve_model`` merges ``predict_params`` into what it forwards,
-    and a fit-only call receives ``hyperparameters`` alone. Being strict is what
-    makes a misspelled hyperparameter a ``TypeError`` here rather than a value
-    silently dropped.
+    No ``**kwargs``, so a misspelled hyperparameter is a ``TypeError``, here and
+    through ``lightgbm_weekly``.
 
     ``exog_df`` rather than ``future_x_df``: tsbricks never resolves this
     callable, so the accurate name is free. It is merged as handed, with no
@@ -109,38 +106,30 @@ def lightgbm_weekly(
     horizon: int,
     freq: str,
     future_x_df: pd.DataFrame | None = None,
-    lags: list[int] | None = None,
-    rolling_mean_window: int = 4,
-    num_leaves: int = 31,
-    learning_rate: float = 0.05,
-    min_data_in_leaf: int = 125,
-    n_estimators: int = 400,
-    n_jobs: int = 1,
-    **kwargs,
+    **hyperparameters,
 ) -> tuple[pd.DataFrame, pd.DataFrame, MLForecast]:
-    """Produce a recursive LightGBM forecast via MLForecast, given historical
-    data, horizon, freq. future_x_df=None skips the calendar merge and
-    X_df-based prediction. **kwargs: Accepted for tsbricks compatibility;
-    ignored.
-    Return forecast, fitted values, model
+    """Fit through ``lightgbm_weekly_fit`` and forecast ``horizon`` steps.
 
-    Delegates to lightgbm_weekly_fit rather than fitting here, so the model the
-    backtest scores and the model final_fit registers are one implementation.
+    Delegating is what makes the model the backtest scores the model final_fit
+    registers. ``**hyperparameters`` goes to the fit half unchanged, which names
+    every tunable and refuses an unknown one.
+
+    Args:
+        train_df: Panel of ``unique_id`` / ``ds`` / ``y``.
+        horizon: Steps to forecast.
+        freq: Pandas frequency alias, or ``1`` for integer periods.
+        future_x_df: The assembled exogenous frame, for the fit and the forecast.
+            None skips the merge and forecasts without ``X_df``.
+        **hyperparameters: As ``lightgbm_weekly_fit``.
+
+    Returns:
+        tuple: Forecast and fitted values, each ``unique_id`` / ``ds`` / ``ypred``,
+            and the fitted model.
+
+    Raises:
+        TypeError: If a hyperparameter is not one of the fit's parameters.
     """
-    # future_x_df is the name tsbricks passes by, and **kwargs would absorb a
-    # renamed parameter silently, so exogenous features would vanish with no error.
-    mlfcst = lightgbm_weekly_fit(
-        train_df,
-        freq,
-        exog_df=future_x_df,
-        lags=lags,
-        rolling_mean_window=rolling_mean_window,
-        num_leaves=num_leaves,
-        learning_rate=learning_rate,
-        min_data_in_leaf=min_data_in_leaf,
-        n_estimators=n_estimators,
-        n_jobs=n_jobs,
-    )
+    mlfcst = lightgbm_weekly_fit(train_df, freq, exog_df=future_x_df, **hyperparameters)
 
     forecast_df = lightgbm_weekly_predict(
         mlfcst=mlfcst, horizon=horizon, future_x_df=future_x_df

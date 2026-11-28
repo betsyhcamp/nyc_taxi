@@ -163,7 +163,7 @@ def test_the_fit_half_trains_on_exactly_the_columns_it_is_handed(
 def test_the_fit_half_refuses_an_unknown_hyperparameter(
     train_df: pd.DataFrame, exog_df: pd.DataFrame
 ) -> None:
-    """The fit-predict callable swallows the same name to stay tsbricks-compatible."""
+    """Declaring no **kwargs is what makes a misspelled hyperparameter raise."""
     with pytest.raises(TypeError, match="max_detph"):
         xgboost_weekly_fit(
             train_df,

@@ -94,51 +94,29 @@ def xgboost_weekly(
     horizon: int,
     freq: str,
     future_x_df: pd.DataFrame | None = None,
-    lags: list[int] | None = None,
-    rolling_mean_window: int = 4,
-    max_depth: int = 6,
-    learning_rate: float = 0.05,
-    min_child_weight: float = 1.0,
-    n_estimators: int = 1000,
-    n_jobs: int = 1,
-    **kwargs,
+    **hyperparameters,
 ) -> tuple[pd.DataFrame, pd.DataFrame, MLForecast]:
     """Fit through ``xgboost_weekly_fit`` and forecast ``horizon`` steps.
 
     Delegating is what makes the model the backtest scores the model final_fit
-    registers. ``**kwargs`` is accepted for tsbricks compatibility and ignored.
+    registers. ``**hyperparameters`` goes to the fit half unchanged, which names
+    every tunable and refuses an unknown one.
 
     Args:
         train_df: Panel of ``unique_id`` / ``ds`` / ``y``.
         horizon: Steps to forecast.
         freq: Pandas frequency alias, or ``1`` for integer periods.
         future_x_df: The assembled exogenous frame, for the fit and the forecast.
-        lags: As ``xgboost_weekly_fit``.
-        rolling_mean_window: As ``xgboost_weekly_fit``.
-        max_depth: As ``xgboost_weekly_fit``.
-        learning_rate: As ``xgboost_weekly_fit``.
-        min_child_weight: As ``xgboost_weekly_fit``.
-        n_estimators: As ``xgboost_weekly_fit``.
-        n_jobs: As ``xgboost_weekly_fit``.
+        **hyperparameters: As ``xgboost_weekly_fit``.
 
     Returns:
         tuple: Forecast and fitted values, each ``unique_id`` / ``ds`` / ``ypred``,
             and the fitted model.
+
+    Raises:
+        TypeError: If a hyperparameter is not one of the fit's parameters.
     """
-    # future_x_df is the name tsbricks passes by, and **kwargs would absorb a
-    # renamed parameter silently, so exogenous features would vanish with no error.
-    mlfcst = xgboost_weekly_fit(
-        train_df,
-        freq,
-        exog_df=future_x_df,
-        lags=lags,
-        rolling_mean_window=rolling_mean_window,
-        max_depth=max_depth,
-        learning_rate=learning_rate,
-        min_child_weight=min_child_weight,
-        n_estimators=n_estimators,
-        n_jobs=n_jobs,
-    )
+    mlfcst = xgboost_weekly_fit(train_df, freq, exog_df=future_x_df, **hyperparameters)
 
     forecast_df = xgboost_weekly_predict(
         mlfcst=mlfcst, horizon=horizon, future_x_df=future_x_df
