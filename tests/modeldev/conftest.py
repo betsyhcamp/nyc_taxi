@@ -1,3 +1,4 @@
+import copy
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -5,6 +6,7 @@ from typing import Any
 import pytest
 import yaml
 
+from modeldev import study_config
 from modeldev.study_config import StudyConfig, load_study_config
 
 # reference_metrics is left to its default, which a test of the defaulted overlap needs.
@@ -80,8 +82,16 @@ def study_config_yaml() -> str:
 
 
 @pytest.fixture
-def load_study_text(tmp_path: Path) -> Callable[[str], StudyConfig]:
-    """Write YAML text to a file and load it as a study config file."""
+def load_study_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[str], StudyConfig]:
+    """Load YAML text as a study config file, with the stand-ins' module among the
+    callable homes."""
+    monkeypatch.setattr(
+        study_config,
+        "CALLABLE_HOMES",
+        (*study_config.CALLABLE_HOMES, "stand_in_models"),
+    )
 
     def _load(text: str) -> StudyConfig:
         path = tmp_path / "study.yaml"
@@ -99,7 +109,8 @@ def _edited(text: str, edits: dict[str, Any]) -> str:
         node = data
         for key in parents:
             node = node[key]
-        node[leaf] = value
+        # A copy, or a later edit beneath this path would write into the caller's dict.
+        node[leaf] = copy.deepcopy(value)
     return yaml.safe_dump(data, sort_keys=False)
 
 

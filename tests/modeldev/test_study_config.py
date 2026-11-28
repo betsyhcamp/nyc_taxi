@@ -7,7 +7,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from modeldev.study_config import GridSamplerSettings, StudyConfig
+from modeldev.study_config import GridSamplerSettings, StudyConfig, _require_a_home
 
 LoadVariant = Callable[[dict[str, Any]], StudyConfig]
 
@@ -337,3 +337,175 @@ def test_needs_benchmark_when_the_objective_or_a_reference_is_relative(
 ) -> None:
     """A relative metric scores against naive, whose row the study must then run."""
     assert load_variant(edits).needs_benchmark is expected
+
+
+# ================================================
+# The callable checks: homes, resolving, and the endpoint's signature
+# ================================================
+
+_CALLABLE_FIELDS = ["fit_predict_callable", "fit_callable", "save_callable"]
+_ZERO_SHOT = {
+    "model.fit_predict_callable": "stand_in_models.zero_shot_fit_predict",
+    "model.fit_callable": None,
+    "model.features": {"exog_features": []},
+    "model.fixed_hyperparameters": {"freq": "W-SUN", "revision": "main"},
+    "search_space": {"context_length": {"type": "int", "low": 16, "high": 128}},
+}
+
+
+@pytest.mark.parametrize("home", ["fcstnyctaxi.models", "experimental_models.pipeline"])
+def test_the_homes_check_accepts_a_path_under_each_shipped_home_as_text(
+    home: str,
+) -> None:
+    """Compared as text, so a module that does not exist passes the homes check."""
+    _require_a_home("model.fit_callable", f"{home}.not_a_module.fit")
+
+
+def test_the_shipped_homes_refuse_the_stand_in_models() -> None:
+    """Tests add the stand-ins' module to the homes; the shipped constant must not."""
+    with pytest.raises(ValueError, match="outside"):
+        _require_a_home("model.fit_callable", "stand_in_models.delegating_fit")
+
+
+@pytest.mark.parametrize("field", _CALLABLE_FIELDS)
+@pytest.mark.parametrize(
+    "dotted_path",
+    [
+        "experimental_models.auto_ets.auto_ets_weekly",
+        "fcstnyctaxi.models_old.xgboost_weekly.xgboost_weekly",
+        "not_a_package.not_a_module.fit",
+    ],
+    ids=["development_contract", "look_alike_prefix", "missing_outside_homes"],
+)
+def test_a_callable_outside_every_home_is_refused_before_import(
+    load_variant: LoadVariant, field: str, dotted_path: str
+) -> None:
+    """A missing module refused by the homes check, not an import, proves the order."""
+    with pytest.raises(
+        ValueError, match=re.escape(f"model.{field} {dotted_path!r} is outside")
+    ) as error:
+        load_variant({f"model.{field}": dotted_path})
+
+    assert "pipeline contract" in str(error.value)
+
+
+@pytest.mark.parametrize("field", _CALLABLE_FIELDS)
+@pytest.mark.parametrize(
+    ("dotted_path", "raised"),
+    [
+        ("experimental_models.pipeline.not_a_module.fit", "No module named"),
+        ("stand_in_models.not_a_callable", "has no attribute"),
+    ],
+    ids=["missing_module", "missing_attribute"],
+)
+def test_a_callable_that_does_not_resolve_is_refused_naming_the_field(
+    load_variant: LoadVariant, field: str, dotted_path: str, raised: str
+) -> None:
+    """dynamic_import's own error reaches the author, under the field that names it."""
+    with pytest.raises(
+        ValueError, match=re.escape(f"model.{field} {dotted_path!r} does not resolve")
+    ) as error:
+        load_variant({f"model.{field}": dotted_path})
+
+    assert raised in str(error.value)
+
+
+def test_a_callable_path_without_a_dot_is_refused_naming_the_field(
+    load_variant: LoadVariant,
+) -> None:
+    """A path with no module part is under no home, so it never reaches the import."""
+    with pytest.raises(
+        ValueError, match=re.escape("model.save_callable 'stand_in_models'")
+    ):
+        load_variant({"model.save_callable": "stand_in_models"})
+
+
+def test_a_loose_callable_without_a_fit_is_refused(load_variant: LoadVariant) -> None:
+    """Its **kwargs would swallow a misspelled hyperparameter."""
+    with pytest.raises(
+        ValueError, match="declare the fit callable, or make the callable strict"
+    ):
+        load_variant(
+            {
+                "model.fit_predict_callable": "stand_in_models.loose_fit_predict",
+                "model.fit_callable": None,
+            }
+        )
+
+
+def test_the_delegating_pair_is_checked_against_its_fit(
+    load_variant: LoadVariant,
+) -> None:
+    """The wrapper passes **hyperparameters on, so the strict fit is the endpoint."""
+    config = load_variant({"model.save_callable": "stand_in_models.save_nothing"})
+
+    assert config.model.fit_callable == "stand_in_models.delegating_fit"
+
+
+def test_a_zero_shot_callable_with_no_fit_and_no_n_jobs_is_accepted(
+    load_variant: LoadVariant,
+) -> None:
+    """A strict fit-and-predict is its own endpoint, with nothing to fit or thread."""
+    config = load_variant(_ZERO_SHOT)
+
+    assert set(config.search_space) == {"context_length"}
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        {"model.features.window": 4},
+        {"model.fixed_hyperparameters.gamma": 1.0},
+        {"search_space.gamma": {"type": "float", "low": 0.1, "high": 1.0}},
+    ],
+    ids=["features", "fixed", "searched"],
+)
+def test_a_name_the_endpoint_lacks_is_refused(
+    load_variant: LoadVariant, edits: dict[str, Any]
+) -> None:
+    """A misspelled hyperparameter fails at load rather than at the first fit."""
+    place = next(iter(edits)).rsplit(".", 1)[0]
+    with pytest.raises(
+        ValueError, match=re.escape(f"{place} names ['") + ".*does not take"
+    ):
+        load_variant(edits)
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        {"model.fixed_hyperparameters.train_df": 1},
+        {"model.fixed_hyperparameters.exog_df": 1},
+        _ZERO_SHOT | {"model.fixed_hyperparameters.horizon": 1},
+        _ZERO_SHOT | {"model.fixed_hyperparameters.future_x_df": 1},
+    ],
+    ids=["train_df", "exog_df", "horizon", "future_x_df"],
+)
+def test_a_data_parameter_is_refused_as_a_hyperparameter(
+    load_variant: LoadVariant, edits: dict[str, Any]
+) -> None:
+    """The harness passes these itself; a hyperparameter of the same name collides."""
+    name = next(reversed(edits)).rsplit(".", 1)[1]
+    with pytest.raises(
+        ValueError, match=re.escape(f"model.fixed_hyperparameters names ['{name}']")
+    ):
+        load_variant(edits)
+
+
+def test_a_thread_count_defaulting_above_1_is_refused_unless_fixed_at_1(
+    load_variant: LoadVariant,
+) -> None:
+    """LightGBM uses as many threads as asked, which makes a run irreproducible."""
+    threaded = {"model.fit_callable": "stand_in_models.threaded_fit"}
+    with pytest.raises(ValueError, match="would run n_jobs=2"):
+        load_variant(threaded | {"model.fixed_hyperparameters": {"freq": "W-SUN"}})
+
+    config = load_variant(threaded)
+
+    assert config.model.fixed_hyperparameters["n_jobs"] == 1
+
+
+def test_a_fixed_thread_count_above_1_is_refused(load_variant: LoadVariant) -> None:
+    """The fixed value wins over the signature's default, so it is checked too."""
+    with pytest.raises(ValueError, match="model.fixed_hyperparameters.n_jobs to 1"):
+        load_variant({"model.fixed_hyperparameters.n_jobs": 2})

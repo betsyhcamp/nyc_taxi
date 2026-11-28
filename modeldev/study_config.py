@@ -1,5 +1,6 @@
-"""The study config file's schema and its strict loader."""
+"""The study config file: its schema, strict loader, and checks on the code it names."""
 
+import inspect
 import itertools
 import math
 import re
@@ -16,17 +17,28 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from tsbricks.runner import dynamic_import
 from yaml.representer import SafeRepresenter
 
 from fcstnyctaxi.lib.fold_metrics import METRIC_NAMES, RELATIVE_METRIC_FNS
 from fcstnyctaxi.schemas.config.train import EvaluationPeriods, ModelSettings
 from fcstnyctaxi.schemas.run_outputs import ADDITIONAL_EXOG_REQUIRED_COLUMNS
 
+CALLABLE_HOMES: tuple[str, ...] = ("fcstnyctaxi.models", "experimental_models.pipeline")
+"""The packages holding callables on the pipeline contract. Location is the only signal
+a check can read, since nothing in a callable reveals its contract."""
+
 # Strict here as well as at load, for direct construction; only the strict load call
 # reaches the nested EvaluationPeriods, a lax Train class.
 _SCHEMA = ConfigDict(frozen=True, extra="forbid", strict=True)
 _URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 _GCS_URI = re.compile(r"^gs://[^/]+/.+")
+# What tsbricks and the wrapper pass a callable; never a hyperparameter.
+_DATA_PARAMETERS = frozenset({"train_df", "horizon", "exog_df", "future_x_df"})
+_KEYWORD_KINDS = (
+    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    inspect.Parameter.KEYWORD_ONLY,
+)
 
 
 class StudyInputs(BaseModel):
@@ -411,14 +423,94 @@ def _refuse_numeric_text(value: Any, path: str) -> None:
         raise _numeric_text_error(path, value)
 
 
+def _require_a_home(field: str, dotted_path: str) -> None:
+    """Refuse a callable whose module is outside every home, compared as text so a
+    refused module never runs."""
+    module = dotted_path.split(".")[:-1]
+    if not any(
+        module[: len(home.split("."))] == home.split(".") for home in CALLABLE_HOMES
+    ):
+        raise ValueError(
+            f"{field} {dotted_path!r} is outside {list(CALLABLE_HOMES)}, the homes of "
+            "callables on the pipeline contract in src/fcstnyctaxi/models/__init__.py."
+        )
+
+
+def _resolve(field: str, dotted_path: str) -> Any:
+    """Import a callable; ``_require_a_home`` has refused a path without a dot."""
+    try:
+        return dynamic_import(dotted_path)
+    except (ModuleNotFoundError, AttributeError) as error:
+        raise ValueError(f"{field} {dotted_path!r} does not resolve: {error}") from None
+
+
+def _check_the_endpoint(
+    config: StudyConfig, field: str, dotted_path: str, endpoint: Any
+) -> None:
+    """Each hyperparameter must name a parameter of the strict endpoint, and a thread
+    count must resolve to 1."""
+    parameters = inspect.signature(endpoint).parameters
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+        raise ValueError(
+            f"{field} {dotted_path!r} takes **kwargs, which would swallow a misspelled "
+            "hyperparameter: declare the fit callable, or make the callable strict."
+        )
+    named = {
+        name for name, p in parameters.items() if p.kind in _KEYWORD_KINDS
+    } - _DATA_PARAMETERS
+    places = {
+        "model.features": config.model.features.arguments,
+        "model.fixed_hyperparameters": config.model.fixed_hyperparameters,
+        "search_space": config.search_space,
+    }
+    for place, names in places.items():
+        unknown = sorted(set(names) - named)
+        if unknown:
+            raise ValueError(
+                f"{place} names {unknown}, which {field} {dotted_path!r} does not "
+                f"take; it takes {sorted(named)}."
+            )
+    if "n_jobs" in parameters:
+        n_jobs = config.model.fixed_hyperparameters.get(
+            "n_jobs", parameters["n_jobs"].default
+        )
+        if n_jobs != 1:
+            raise ValueError(
+                f"{field} {dotted_path!r} would run n_jobs={n_jobs}; set "
+                "model.fixed_hyperparameters.n_jobs to 1, since more threads make a "
+                "fit irreproducible."
+            )
+
+
+def _check_callables(config: StudyConfig) -> None:
+    """Every home before any import, then the endpoint: the fit when one is declared."""
+    declared = {
+        "model.fit_predict_callable": config.model.fit_predict_callable,
+        "model.fit_callable": config.model.fit_callable,
+        "model.save_callable": config.model.save_callable,
+    }
+    declared = {field: path for field, path in declared.items() if path is not None}
+    for field, path in declared.items():
+        _require_a_home(field, path)
+    resolved = {field: _resolve(field, path) for field, path in declared.items()}
+    endpoint = (
+        "model.fit_callable"
+        if config.model.fit_callable is not None
+        else "model.fit_predict_callable"
+    )
+    _check_the_endpoint(config, endpoint, declared[endpoint], resolved[endpoint])
+
+
 def load_study_config(path: Path) -> StudyConfig:
-    """Load and validate a study config file, strictly.
+    """Load and validate a study config file, strictly, and check the code it names.
 
     Args:
         path: The study config file.
 
     Raises:
-        ValueError: If a value is text that parses as a number.
+        ValueError: If a value is text that parses as a number, or a callable is
+            outside ``CALLABLE_HOMES``, does not resolve, or does not take the
+            study's hyperparameters.
         ValidationError: If the file does not satisfy ``StudyConfig``.
 
     Returns:
@@ -426,4 +518,6 @@ def load_study_config(path: Path) -> StudyConfig:
     """
     data = yaml.safe_load(path.read_text())
     _refuse_numeric_text(data, "")
-    return StudyConfig.model_validate(data, strict=True)
+    config = StudyConfig.model_validate(data, strict=True)
+    _check_callables(config)
+    return config
