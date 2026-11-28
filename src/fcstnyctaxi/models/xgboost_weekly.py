@@ -20,12 +20,17 @@ def xgboost_weekly_fit(
     learning_rate: float = 0.05,
     min_child_weight: float = 1.0,
     n_estimators: int = 1000,
+    subsample: float = 1.0,
+    colsample_bytree: float = 1.0,
+    reg_lambda: float = 1.0,
+    reg_alpha: float = 0.0,
     n_jobs: int = 1,
 ) -> MLForecast:
     """Fit a recursive XGBoost MLForecast on the panel it is handed.
 
     No ``**kwargs``, so a misspelled hyperparameter is a ``TypeError``. The L1 loss
-    matches the weighted-MAE metric the backtest scores.
+    matches the weighted-MAE metric the backtest scores. The sampling and penalty
+    defaults are XGBoost's own.
 
     Args:
         train_df: Panel of ``unique_id`` / ``ds`` / ``y``.
@@ -39,6 +44,10 @@ def xgboost_weekly_fit(
         min_child_weight: Minimum hessian sum per leaf. Under the L1 loss this is
             not a row count, unlike LightGBM's ``min_data_in_leaf`` (measured).
         n_estimators: Boosting rounds.
+        subsample: Fraction of rows sampled for each tree.
+        colsample_bytree: Fraction of columns sampled for each tree.
+        reg_lambda: L2 penalty on leaf weights.
+        reg_alpha: L1 penalty on leaf weights.
         n_jobs: XGBoost threads.
 
     Returns:
@@ -65,6 +74,10 @@ def xgboost_weekly_fit(
                 learning_rate=learning_rate,
                 min_child_weight=min_child_weight,
                 n_estimators=n_estimators,
+                subsample=subsample,
+                colsample_bytree=colsample_bytree,
+                reg_lambda=reg_lambda,
+                reg_alpha=reg_alpha,
                 n_jobs=n_jobs,
                 random_state=0,
             )
