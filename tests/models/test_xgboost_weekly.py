@@ -163,7 +163,7 @@ def test_the_fit_half_trains_on_exactly_the_columns_it_is_handed(
 def test_the_fit_half_refuses_an_unknown_hyperparameter(
     train_df: pd.DataFrame, exog_df: pd.DataFrame
 ) -> None:
-    """The fit-predict callable swallows the same name to stay tsbricks-compatible."""
+    """Declaring no **kwargs is what makes a misspelled hyperparameter raise."""
     with pytest.raises(TypeError, match="max_detph"):
         xgboost_weekly_fit(
             train_df,
@@ -172,6 +172,25 @@ def test_the_fit_half_refuses_an_unknown_hyperparameter(
             max_detph=3,
             **_FIXTURE_HYPERPARAMETERS,
         )
+
+
+def test_the_fit_hands_each_sampling_and_penalty_tunable_to_the_estimator(
+    train_df: pd.DataFrame, exog_df: pd.DataFrame
+) -> None:
+    """A dropped tunable reads None here, and a hardcoded one its fixed value."""
+    chosen = {
+        "subsample": 0.7,
+        "colsample_bytree": 0.6,
+        "reg_lambda": 2.5,
+        "reg_alpha": 0.3,
+    }
+
+    fitted = xgboost_weekly_fit(
+        train_df, FREQ, exog_df=exog_df, **_FIXTURE_HYPERPARAMETERS, **chosen
+    )
+
+    params = fitted.models_["XGBRegressor"].get_params()
+    assert {name: params[name] for name in chosen} == chosen
 
 
 def test_a_ds_that_does_not_match_freq_is_refused(train_df: pd.DataFrame) -> None:

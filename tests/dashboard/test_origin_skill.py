@@ -12,8 +12,12 @@ from test_palette import MARK_CONTRAST_GATE, contrast_ratio
 
 from dashboard.shared import axes, palette
 from dashboard.train import origin_skill
-from fcstnyctaxi.core.train.evaluate_impl import GLOBAL_TIER, compute_evaluate_outputs
-from fcstnyctaxi.schemas.run_identity import TrainRunIdentity
+from fcstnyctaxi.core.train.evaluate_impl import (
+    GLOBAL_TIER,
+    Benchmark,
+    compute_evaluate_outputs,
+)
+from fcstnyctaxi.lib.fold_metrics import METRIC_NAMES
 
 CHALLENGER = "model_a"
 BENCHMARK = "model_b"
@@ -90,22 +94,13 @@ def _monthly_series(model: str) -> pd.DataFrame:
 @pytest.fixture(scope="module")
 def fold_metrics() -> pd.DataFrame:
     """Both models' fold table, through the producer."""
-    identity = TrainRunIdentity(
-        git_hash="0" * 40,
-        feature_run_id="feature_run",
-        train_run_id="train-20250101t000000000000z",
-        panel_uri="gs://bucket/panel.parquet",
-        calendar_uri="gs://bucket/calendar.parquet",
-        additional_exog_uri="gs://bucket/exog.parquet",
-    )
     frame = compute_evaluate_outputs(
         challenger_ms=_monthly_series(CHALLENGER),
-        benchmark_ms=_monthly_series(BENCHMARK),
         calendar_df=_calendar(),
         challenger_model=CHALLENGER,
-        benchmark_model=BENCHMARK,
         tier_labels=TIER_LABELS,
-        identity=identity,
+        metric_names=METRIC_NAMES,
+        benchmark=Benchmark(monthly_series=_monthly_series(BENCHMARK), model=BENCHMARK),
     ).fold_metrics
 
     # Self-check: each hazard a test below relies on is in the data.

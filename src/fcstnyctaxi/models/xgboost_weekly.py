@@ -20,12 +20,17 @@ def xgboost_weekly_fit(
     learning_rate: float = 0.05,
     min_child_weight: float = 1.0,
     n_estimators: int = 1000,
+    subsample: float = 1.0,
+    colsample_bytree: float = 1.0,
+    reg_lambda: float = 1.0,
+    reg_alpha: float = 0.0,
     n_jobs: int = 1,
 ) -> MLForecast:
     """Fit a recursive XGBoost MLForecast on the panel it is handed.
 
     No ``**kwargs``, so a misspelled hyperparameter is a ``TypeError``. The L1 loss
-    matches the weighted-MAE metric the backtest scores.
+    matches the weighted-MAE metric the backtest scores. The sampling and penalty
+    defaults are XGBoost's own.
 
     Args:
         train_df: Panel of ``unique_id`` / ``ds`` / ``y``.
@@ -39,6 +44,10 @@ def xgboost_weekly_fit(
         min_child_weight: Minimum hessian sum per leaf. Under the L1 loss this is
             not a row count, unlike LightGBM's ``min_data_in_leaf`` (measured).
         n_estimators: Boosting rounds.
+        subsample: Fraction of rows sampled for each tree.
+        colsample_bytree: Fraction of columns sampled for each tree.
+        reg_lambda: L2 penalty on leaf weights.
+        reg_alpha: L1 penalty on leaf weights.
         n_jobs: XGBoost threads.
 
     Returns:
@@ -65,6 +74,10 @@ def xgboost_weekly_fit(
                 learning_rate=learning_rate,
                 min_child_weight=min_child_weight,
                 n_estimators=n_estimators,
+                subsample=subsample,
+                colsample_bytree=colsample_bytree,
+                reg_lambda=reg_lambda,
+                reg_alpha=reg_alpha,
                 n_jobs=n_jobs,
                 random_state=0,
             )
@@ -94,51 +107,29 @@ def xgboost_weekly(
     horizon: int,
     freq: str,
     future_x_df: pd.DataFrame | None = None,
-    lags: list[int] | None = None,
-    rolling_mean_window: int = 4,
-    max_depth: int = 6,
-    learning_rate: float = 0.05,
-    min_child_weight: float = 1.0,
-    n_estimators: int = 1000,
-    n_jobs: int = 1,
-    **kwargs,
+    **hyperparameters,
 ) -> tuple[pd.DataFrame, pd.DataFrame, MLForecast]:
     """Fit through ``xgboost_weekly_fit`` and forecast ``horizon`` steps.
 
     Delegating is what makes the model the backtest scores the model final_fit
-    registers. ``**kwargs`` is accepted for tsbricks compatibility and ignored.
+    registers. ``**hyperparameters`` goes to the fit half unchanged, which names
+    every tunable and refuses an unknown one.
 
     Args:
         train_df: Panel of ``unique_id`` / ``ds`` / ``y``.
         horizon: Steps to forecast.
         freq: Pandas frequency alias, or ``1`` for integer periods.
         future_x_df: The assembled exogenous frame, for the fit and the forecast.
-        lags: As ``xgboost_weekly_fit``.
-        rolling_mean_window: As ``xgboost_weekly_fit``.
-        max_depth: As ``xgboost_weekly_fit``.
-        learning_rate: As ``xgboost_weekly_fit``.
-        min_child_weight: As ``xgboost_weekly_fit``.
-        n_estimators: As ``xgboost_weekly_fit``.
-        n_jobs: As ``xgboost_weekly_fit``.
+        **hyperparameters: As ``xgboost_weekly_fit``.
 
     Returns:
         tuple: Forecast and fitted values, each ``unique_id`` / ``ds`` / ``ypred``,
             and the fitted model.
+
+    Raises:
+        TypeError: If a hyperparameter is not one of the fit's parameters.
     """
-    # future_x_df is the name tsbricks passes by, and **kwargs would absorb a
-    # renamed parameter silently, so exogenous features would vanish with no error.
-    mlfcst = xgboost_weekly_fit(
-        train_df,
-        freq,
-        exog_df=future_x_df,
-        lags=lags,
-        rolling_mean_window=rolling_mean_window,
-        max_depth=max_depth,
-        learning_rate=learning_rate,
-        min_child_weight=min_child_weight,
-        n_estimators=n_estimators,
-        n_jobs=n_jobs,
-    )
+    mlfcst = xgboost_weekly_fit(train_df, freq, exog_df=future_x_df, **hyperparameters)
 
     forecast_df = xgboost_weekly_predict(
         mlfcst=mlfcst, horizon=horizon, future_x_df=future_x_df

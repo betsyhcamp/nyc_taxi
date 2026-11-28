@@ -1,6 +1,7 @@
 import json
 import logging
-from collections.abc import Callable, Iterator
+from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -10,12 +11,9 @@ import yaml
 
 from fcstnyctaxi.lib.column_checks import require_columns
 from fcstnyctaxi.lib.fold_metrics import (
-    compute_signed_bias_per_series,
-    compute_signed_bias_pooled,
-    compute_wape,
-    compute_weighted_signed_bias,
-    compute_wrmae_per_series,
-    compute_wrmae_pooled,
+    ABSOLUTE_METRIC_FNS,
+    METRIC_NAMES,
+    RELATIVE_METRIC_FNS,
 )
 from fcstnyctaxi.lib.period_utils import ORIGIN_TIME_UNIT, derive_horizon_label
 from fcstnyctaxi.lib.run_identity import require_unfinished_run
@@ -33,20 +31,6 @@ _PERIOD_KEYS = _SCORE_KEYS + ["predicted_fiscal_year_month"]
 
 GLOBAL_TIER = "global"
 """The aggregate row beside the tier partition, so never sum across `tier`."""
-# Two mappings rather than one adapter: the two call shapes below are real.
-_RELATIVE_METRIC_FNS: dict[
-    str, Callable[[pd.DataFrame, pd.DataFrame, str | None], float]
-] = {
-    "wrmae_pooled": compute_wrmae_pooled,
-    "wrmae_per_series": compute_wrmae_per_series,
-}
-_ABSOLUTE_METRIC_FNS: dict[str, Callable[[pd.DataFrame, str | None], float]] = {
-    "wape": compute_wape,
-    "weighted_signed_bias": compute_weighted_signed_bias,
-    "signed_bias_pooled": compute_signed_bias_pooled,
-    "signed_bias_per_series": compute_signed_bias_per_series,
-}
-_METRIC_NAMES = tuple(_RELATIVE_METRIC_FNS) + tuple(_ABSOLUTE_METRIC_FNS)
 
 # What the metric functions consume, once a side is narrowed to one forecast.
 # `horizon` rides along so a caller can score a summary-grain slice of a view.
@@ -72,21 +56,15 @@ _MONTHLY_SERIES_COLUMNS = _JOIN_KEYS + [
     "monthly_forecast",
     "actual_monthly_total",
 ]
-# The benchmark contributes its forecast plus the three columns both sides share.
-_BENCHMARK_COLUMNS = _JOIN_KEYS + [
-    "monthly_forecast",
-    "tier",
-    "series_weight",
-    "actual_monthly_total",
-]
 
-# The suffixed columns every metric reads. The two forecasts are never compared
-# to each other, and a matched pair of nulls passes the agreement check below.
-_METRIC_INPUT_COLUMNS = [
+_SHARED_COLUMNS = ["tier", "series_weight", "actual_monthly_total"]
+
+# The challenger's columns every metric reads. The two forecasts are never compared
+# to each other, and a matched pair of nulls passes the agreement check.
+_CHALLENGER_INPUT_COLUMNS = [
     "monthly_forecast_ch",
-    "monthly_forecast_bm",
-    "actual_monthly_total_ch",
-    "series_weight_ch",
+    "actual_monthly_total",
+    "series_weight",
 ]
 
 _BASE_FRAME_COLUMNS = _JOIN_KEYS + [
@@ -101,6 +79,12 @@ _BASE_FRAME_COLUMNS = _JOIN_KEYS + [
     "_merge",
     "challenger_model",
     "benchmark_model",
+]
+# Without a benchmark the frame carries neither its forecast nor the join's columns.
+_UNBENCHMARKED_FRAME_COLUMNS = [
+    column
+    for column in _BASE_FRAME_COLUMNS
+    if column not in ("monthly_forecast_bm", "_merge", "benchmark_model")
 ]
 
 # EvaluateOutputs field to output file; the write loop and output_rows share it.
@@ -123,12 +107,21 @@ _HERO_METRIC_NAME = "wrmae_pooled"
 
 @dataclass(frozen=True)
 class EvaluateOutputs:
-    """The four frames the step persists; the field names are the filenames."""
+    """The four frames the step persists; the field names are the filenames.
+    `compute_evaluate_outputs` returns them unstamped; `evaluate_impl` stamps them."""
 
     per_series_comparison: pd.DataFrame
     fold_metrics: pd.DataFrame
     period_metrics: pd.DataFrame
     summary_metrics: pd.DataFrame
+
+
+@dataclass(frozen=True)
+class Benchmark:
+    """The benchmark's monthly series and its model name, which arrive together."""
+
+    monthly_series: pd.DataFrame
+    model: str
 
 
 @dataclass(frozen=True)
@@ -238,12 +231,67 @@ def _disagreeing(left: pd.Series, right: pd.Series) -> pd.Series:
     return (left != right) & ~(left.isna() & right.isna())
 
 
-def _check_base_frame(base: pd.DataFrame) -> None:
-    """The checks on the joined frame, before its `_ch`/`_bm` collapse.
+def _require_no_nulls(base: pd.DataFrame, columns: list[str]) -> None:
+    """Refuse a null in any of `columns`, in order."""
+    for column in columns:
+        null = base[column].isna()
+        if null.any():
+            sample = base.loc[null, _JOIN_KEYS].head(5)
+            raise ValueError(
+                f"{int(null.sum())} row(s) carry a null {column!r}, which the fold "
+                f"reductions would read as zero on one side of a ratio:\n"
+                f"{sample.to_string(index=False)}"
+            )
 
-    Raises:
-        ValueError: On any failed check; each message names its own cause.
-    """
+
+def _require_unique_keys(challenger: pd.DataFrame) -> None:
+    """Stands in for the join's `validate` without a benchmark: a repeated row
+    agrees with itself, so no other check sees it."""
+    duplicated = challenger.duplicated(_JOIN_KEYS)
+    if duplicated.any():
+        sample = challenger.loc[duplicated, _JOIN_KEYS].head(5)
+        raise ValueError(
+            f"{int(duplicated.sum())} challenger row(s) repeat an origin, month and "
+            f"series already present:\n{sample.to_string(index=False)}"
+        )
+
+
+def _prepare_side(
+    monthly_series: pd.DataFrame,
+    present: tuple[str, ...],
+    forecast_column: str,
+) -> pd.DataFrame:
+    """One sidecar's columns, ordered tiers, and its forecast as the wide frame
+    names it. Origins normalized here: a merged key takes the left's unit."""
+    return (
+        monthly_series[_MONTHLY_SERIES_COLUMNS]
+        .assign(
+            forecast_origin_date=monthly_series["forecast_origin_date"].astype(
+                f"datetime64[{ORIGIN_TIME_UNIT}]"
+            ),
+            tier=_as_ordered_tier(monthly_series["tier"], present),
+        )
+        .rename(columns={"monthly_forecast": forecast_column})
+    )
+
+
+def _join_benchmark(
+    challenger: pd.DataFrame, benchmark: pd.DataFrame, benchmark_model: str
+) -> pd.DataFrame:
+    """The benchmark's forecast beside the challenger's, wide because a ratio needs
+    both on one row. Owns every check that compares the two sides."""
+    # Outer with an indicator, so the row-set assumption becomes a column plus a check.
+    base = challenger.merge(
+        benchmark,
+        on=_JOIN_KEYS,
+        suffixes=("", "_bm"),
+        how="outer",
+        indicator=True,
+        # A duplicate key fans the frame out while every _merge still reads "both".
+        # pandas names the offending side: left is the challenger, right the benchmark.
+        validate="one_to_one",
+    )
+
     # Both sides matched. The relative metrics merge the two sides internally and
     # the absolute ones never merge, so the families run over different row sets
     # with nothing enforcing they agree. Also the only check on a key that looks
@@ -262,8 +310,8 @@ def _check_base_frame(base: pd.DataFrame) -> None:
 
     # The two sidecars agree on the three columns both compute from one panel under
     # one config, so a disagreement is an upstream fault.
-    for column in ("tier", "series_weight", "actual_monthly_total"):
-        mismatched = _disagreeing(base[f"{column}_ch"], base[f"{column}_bm"])
+    for column in _SHARED_COLUMNS:
+        mismatched = _disagreeing(base[column], base[f"{column}_bm"])
         if mismatched.any():
             sample = base.loc[mismatched, _JOIN_KEYS].head(5)
             raise ValueError(
@@ -272,16 +320,33 @@ def _check_base_frame(base: pd.DataFrame) -> None:
                 f"{sample.to_string(index=False)}"
             )
 
-    # A null on both sides is not a disagreement, so the loop above passes it.
-    for column in _METRIC_INPUT_COLUMNS:
-        null = base[column].isna()
-        if null.any():
-            sample = base.loc[null, _JOIN_KEYS].head(5)
-            raise ValueError(
-                f"{int(null.sum())} row(s) carry a null {column!r}, which the fold "
-                f"reductions would read as zero on one side of a ratio:\n"
-                f"{sample.to_string(index=False)}"
-            )
+    _require_no_nulls(base, ["monthly_forecast_bm"])
+
+    # The two sides agree, so keep one of each pair. The challenger's, as subject.
+    return base.drop(columns=[f"{column}_bm" for column in _SHARED_COLUMNS]).assign(
+        benchmark_model=benchmark_model
+    )
+
+
+def _finish(
+    base: pd.DataFrame,
+    *,
+    calendar_df: pd.DataFrame,
+    challenger_model: str,
+    columns: list[str],
+) -> pd.DataFrame:
+    """Origin attributes off the calendar, the checks on the challenger's inputs,
+    horizon labels, and the output columns."""
+    # Not the sidecar's copies: one source, and horizon must not vary within a fold.
+    origins = _origin_attribute_lookup(calendar_df)
+    base["origin_fiscal_year_month"] = base["forecast_origin_date"].map(
+        origins["fiscal_year_month"]
+    )
+    base["origin_month_fraction_elapsed"] = base["forecast_origin_date"].map(
+        origins["origin_month_fraction_elapsed"]
+    )
+
+    _require_no_nulls(base, _CHALLENGER_INPUT_COLUMNS)
 
     # Every origin is in the calendar. derive_horizon_label emits "horizon_nan" on
     # a null rather than raising, so a wrong label would reach every table.
@@ -293,83 +358,55 @@ def _check_base_frame(base: pd.DataFrame) -> None:
             f"few: {sorted(missing)[:5]}"
         )
 
-
-def _build_base_frame(
-    *,
-    challenger_ms: pd.DataFrame,
-    benchmark_ms: pd.DataFrame,
-    calendar_df: pd.DataFrame,
-    challenger_model: str,
-    benchmark_model: str,
-    tier_labels: tuple[str, ...],
-) -> pd.DataFrame:
-    """Challenger joined to benchmark, one row per origin, month and series.
-
-    Outer with an indicator so the row-set assumption becomes a column plus a
-    check; wide because a ratio needs both forecasts on one row; origins are
-    normalized for the output contract, since a merged key takes the left's unit.
-    """
-    require_columns(challenger_ms, _MONTHLY_SERIES_COLUMNS, "challenger monthly_series")
-    require_columns(benchmark_ms, _BENCHMARK_COLUMNS, "benchmark monthly_series")
-
-    present = present_tier_labels(
-        pd.concat([challenger_ms["tier"], benchmark_ms["tier"]], ignore_index=True),
-        tier_labels,
-    )
-
-    challenger = challenger_ms[_MONTHLY_SERIES_COLUMNS].assign(
-        forecast_origin_date=challenger_ms["forecast_origin_date"].astype(
-            f"datetime64[{ORIGIN_TIME_UNIT}]"
-        ),
-        tier=_as_ordered_tier(challenger_ms["tier"], present),
-    )
-    benchmark = benchmark_ms[_BENCHMARK_COLUMNS].assign(
-        forecast_origin_date=benchmark_ms["forecast_origin_date"].astype(
-            f"datetime64[{ORIGIN_TIME_UNIT}]"
-        ),
-        tier=_as_ordered_tier(benchmark_ms["tier"], present),
-    )
-
-    base = challenger.merge(
-        benchmark,
-        on=_JOIN_KEYS,
-        suffixes=("_ch", "_bm"),
-        how="outer",
-        indicator=True,
-        # A duplicate key fans the frame out while every _merge still reads "both".
-        # pandas names the offending side: left is the challenger, right the benchmark.
-        validate="one_to_one",
-    )
-    # Not the sidecar's copies: one source, and horizon must not vary within a fold.
-    origins = _origin_attribute_lookup(calendar_df)
-    base["origin_fiscal_year_month"] = base["forecast_origin_date"].map(
-        origins["fiscal_year_month"]
-    )
-    base["origin_month_fraction_elapsed"] = base["forecast_origin_date"].map(
-        origins["origin_month_fraction_elapsed"]
-    )
-
-    _check_base_frame(base)
-
-    # The two sides agree, so keep one of each pair. The challenger's, as subject.
-    base = base.rename(
-        columns={
-            "tier_ch": "tier",
-            "series_weight_ch": "series_weight",
-            "actual_monthly_total_ch": "actual_monthly_total",
-        }
-    )
     base["horizon"] = derive_horizon_label(
         predicted_fiscal_year_month=base["predicted_fiscal_year_month"],
         origin_fiscal_year_month=base["origin_fiscal_year_month"],
         origin_month_fraction_elapsed=base["origin_month_fraction_elapsed"],
     )
     base["challenger_model"] = challenger_model
-    base["benchmark_model"] = benchmark_model
 
     # No derived error columns: inputs only, so the near-zero guard on any ratio
     # stays a consumer's decision rather than the substrate's.
-    return base[_BASE_FRAME_COLUMNS].sort_values(_JOIN_KEYS).reset_index(drop=True)
+    return base[columns].sort_values(_JOIN_KEYS).reset_index(drop=True)
+
+
+def _build_base_frame(
+    *,
+    challenger_ms: pd.DataFrame,
+    benchmark: Benchmark | None,
+    calendar_df: pd.DataFrame,
+    challenger_model: str,
+    tier_labels: tuple[str, ...],
+) -> pd.DataFrame:
+    """One row per origin, month and series, in three steps: prepare each side,
+    join the benchmark when there is one, finish."""
+    require_columns(challenger_ms, _MONTHLY_SERIES_COLUMNS, "challenger monthly_series")
+    tiers = [challenger_ms["tier"]]
+    if benchmark is not None:
+        require_columns(
+            benchmark.monthly_series,
+            _MONTHLY_SERIES_COLUMNS,
+            "benchmark monthly_series",
+        )
+        tiers.append(benchmark.monthly_series["tier"])
+    present = present_tier_labels(pd.concat(tiers, ignore_index=True), tier_labels)
+
+    base = _prepare_side(challenger_ms, present, "monthly_forecast_ch")
+    if benchmark is None:
+        _require_unique_keys(base)
+        columns = _UNBENCHMARKED_FRAME_COLUMNS
+    else:
+        benchmark_side = _prepare_side(
+            benchmark.monthly_series, present, "monthly_forecast_bm"
+        )
+        base = _join_benchmark(base, benchmark_side, benchmark.model)
+        columns = _BASE_FRAME_COLUMNS
+    return _finish(
+        base,
+        calendar_df=calendar_df,
+        challenger_model=challenger_model,
+        columns=columns,
+    )
 
 
 def _model_view(base: pd.DataFrame, forecast_column: str) -> pd.DataFrame:
@@ -389,44 +426,60 @@ def _global_first_tier(tier_values: pd.Series, present: pd.Index) -> pd.Series:
 
 
 def _model_folds(
-    model_views: dict[str, tuple[pd.DataFrame, pd.DataFrame]],
-) -> Iterator[tuple[str, tuple, pd.DataFrame, pd.DataFrame]]:
+    model_views: dict[str, tuple[pd.DataFrame, pd.DataFrame | None]],
+) -> Iterator[tuple[str, tuple, pd.DataFrame, pd.DataFrame | None]]:
     """Every (model, fold) pair, both sides already cut to that fold. Split out
     because a fold slice needs its model, so the groupby is per-model setup that
     would otherwise wedge two statements between two `for` statements."""
     for model, (challenger, benchmark) in model_views.items():
         challenger_folds = dict(tuple(challenger.groupby(_FOLD_KEYS, observed=True)))
-        benchmark_folds = dict(tuple(benchmark.groupby(_FOLD_KEYS, observed=True)))
+        benchmark_folds = (
+            None
+            if benchmark is None
+            else dict(tuple(benchmark.groupby(_FOLD_KEYS, observed=True)))
+        )
         for fold_key, challenger_fold in challenger_folds.items():
-            yield model, fold_key, challenger_fold, benchmark_folds[fold_key]
+            benchmark_fold = (
+                None if benchmark_folds is None else benchmark_folds[fold_key]
+            )
+            yield model, fold_key, challenger_fold, benchmark_fold
 
 
 def _score_folds(
-    base: pd.DataFrame, *, challenger_model: str, benchmark_model: str
+    base: pd.DataFrame,
+    *,
+    challenger_model: str,
+    benchmark_model: str | None,
+    metric_names: tuple[str, ...],
 ) -> pd.DataFrame:
-    """Every metric for both models at fold grain, in long form.
+    """The named metrics at fold grain, in long form, for the challenger and, given
+    a benchmark, for the benchmark too.
 
-    No branch by model, so the benchmark scores itself and reads 1.0, the skill
-    chart's reference line. Never test that with `== 1.0`: `wrmae_per_series`
-    renormalizes weights and lands 1.0 to float tolerance. `n_obs` counts rows
-    available before metric-specific exclusions, not rows used.
+    No branch by model, so the benchmark scores itself: 1.0 on a relative metric,
+    the skill chart's reference line, and its own score on an absolute one. Never
+    test the 1.0 with `== 1.0`: `wrmae_per_series` renormalizes weights and lands
+    1.0 to float tolerance. `n_obs` counts rows available before metric-specific
+    exclusions, not rows used.
     """
     challenger_view = _model_view(base, "monthly_forecast_ch")
-    benchmark_view = _model_view(base, "monthly_forecast_bm")
-
-    # A model in both roles is a legitimate smoke test and must score once: two
-    # identical row sets under one name would double every n_obs. One name over two
-    # different row sets is not, and setdefault would drop the second in silence.
-    if challenger_model == benchmark_model and not base["monthly_forecast_ch"].equals(
-        base["monthly_forecast_bm"]
-    ):
-        raise ValueError(
-            f"both roles name {challenger_model!r} while the two sidecars forecast "
-            "differently, so one model's rows would be dropped without an error."
-        )
-
-    model_views = {challenger_model: (challenger_view, benchmark_view)}
-    model_views.setdefault(benchmark_model, (benchmark_view, benchmark_view))
+    model_views: dict[str, tuple[pd.DataFrame, pd.DataFrame | None]] = {
+        challenger_model: (challenger_view, None)
+    }
+    if benchmark_model is not None:
+        # A model in both roles is a legitimate smoke test and must score once: two
+        # identical row sets under one name would double every n_obs. One name over
+        # two different row sets is not, and setdefault would drop the second.
+        if challenger_model == benchmark_model and not base[
+            "monthly_forecast_ch"
+        ].equals(base["monthly_forecast_bm"]):
+            raise ValueError(
+                f"both roles name {challenger_model!r} while the two sidecars "
+                "forecast differently, so one model's rows would be dropped without "
+                "an error."
+            )
+        benchmark_view = _model_view(base, "monthly_forecast_bm")
+        model_views = {challenger_model: (challenger_view, benchmark_view)}
+        model_views.setdefault(benchmark_model, (benchmark_view, benchmark_view))
 
     tier_slices: list[tuple[str, str | None]] = [(GLOBAL_TIER, None)] + [
         (label, label) for label in base["tier"].cat.categories
@@ -450,15 +503,18 @@ def _score_folds(
                 if tier_value is None
                 else int((challenger_fold["tier"] == tier_value).sum()),
             }
-            for name, relative_fn in _RELATIVE_METRIC_FNS.items():
-                row[name] = relative_fn(challenger_fold, benchmark_fold, tier_value)
-            for name, absolute_fn in _ABSOLUTE_METRIC_FNS.items():
-                row[name] = absolute_fn(challenger_fold, tier_value)
+            for name in metric_names:
+                if name in RELATIVE_METRIC_FNS:
+                    row[name] = RELATIVE_METRIC_FNS[name](
+                        challenger_fold, benchmark_fold, tier_value
+                    )
+                else:
+                    row[name] = ABSOLUTE_METRIC_FNS[name](challenger_fold, tier_value)
             rows.append(row)
 
     long = pd.DataFrame(rows).melt(
         id_vars=_FOLD_GRAIN + ["n_obs"],
-        value_vars=list(_METRIC_NAMES),
+        value_vars=list(metric_names),
         var_name="metric",
         value_name="value",
     )
@@ -503,17 +559,58 @@ def _stamp_lineage(frame: pd.DataFrame, identity: TrainRunIdentity) -> pd.DataFr
     )
 
 
+def _stamp_outputs(
+    outputs: EvaluateOutputs, identity: TrainRunIdentity
+) -> EvaluateOutputs:
+    """All four tables stamped with this run's lineage."""
+    return EvaluateOutputs(
+        per_series_comparison=_stamp_lineage(outputs.per_series_comparison, identity),
+        fold_metrics=_stamp_lineage(outputs.fold_metrics, identity),
+        period_metrics=_stamp_lineage(outputs.period_metrics, identity),
+        summary_metrics=_stamp_lineage(outputs.summary_metrics, identity),
+    )
+
+
+def _require_valid_metric_names(
+    metric_names: tuple[str, ...], *, has_benchmark: bool
+) -> None:
+    """Before any frame work, so a bad list fails here rather than partway through
+    scoring."""
+    if not metric_names:
+        raise ValueError(
+            f"metric_names is empty, so nothing would be scored: name at least one "
+            f"of {list(METRIC_NAMES)}."
+        )
+    repeated = sorted(
+        name for name, count in Counter(metric_names).items() if count > 1
+    )
+    if repeated:
+        raise ValueError(f"metric_names repeats {repeated}; name each metric once.")
+    unknown = [name for name in metric_names if name not in METRIC_NAMES]
+    if unknown:
+        raise ValueError(
+            f"metric_names {unknown} are not metrics; the registry holds "
+            f"{list(METRIC_NAMES)}."
+        )
+    relative = [name for name in metric_names if name in RELATIVE_METRIC_FNS]
+    if relative and not has_benchmark:
+        raise ValueError(
+            f"{relative} compare a model with a benchmark, and benchmark is None: "
+            "pass one, or name only absolute metrics."
+        )
+
+
 def compute_evaluate_outputs(
     *,
     challenger_ms: pd.DataFrame,
-    benchmark_ms: pd.DataFrame,
     calendar_df: pd.DataFrame,
     challenger_model: str,
-    benchmark_model: str,
     tier_labels: tuple[str, ...],
-    identity: TrainRunIdentity,
+    metric_names: tuple[str, ...],
+    benchmark: Benchmark | None,
 ) -> EvaluateOutputs:
-    """Score one run's two models and build its four tables.
+    """Score a challenger, against its benchmark when given one, and build the four
+    tables.
 
     Frames in, dataclass out, no paths, so the derivation identity is testable with
     no `tmp_path` and no files. `tier_labels` rather than the whole modeling config,
@@ -522,37 +619,45 @@ def compute_evaluate_outputs(
 
     Args:
         challenger_ms: The challenger sidecar's monthly_series frame.
-        benchmark_ms: The benchmark sidecar's monthly_series frame.
         calendar_df: The challenger sidecar's trimmed fiscal calendar.
         challenger_model: Verified against `model_roles` by `evaluate_impl`.
-        benchmark_model: Same.
         tier_labels: The configured vocabulary, lowest tier first.
-        identity: Stamped into every row of all four tables.
+        metric_names: The metrics to compute, from `METRIC_NAMES`; no other runs.
+            One in `RELATIVE_METRIC_FNS` needs `benchmark`.
+        benchmark: The benchmark sidecar's monthly_series and model name, scored
+            on every named metric beside the challenger. None scores the
+            challenger alone.
 
     Raises:
-        ValueError: On a failed base-frame check, or a tier value set that is not
-            a prefix of `tier_labels`.
+        ValueError: If `metric_names` is empty, repeats a name, names an unknown
+            metric, or names a relative one without a benchmark; on a failed
+            base-frame check; or on a tier value set that is not a prefix of
+            `tier_labels`.
 
     Returns:
-        EvaluateOutputs: The four frames, one per output file.
+        EvaluateOutputs: The four frames, one per output file, without lineage.
     """
+    _require_valid_metric_names(metric_names, has_benchmark=benchmark is not None)
+
     base = _build_base_frame(
         challenger_ms=challenger_ms,
-        benchmark_ms=benchmark_ms,
+        benchmark=benchmark,
         calendar_df=calendar_df,
         challenger_model=challenger_model,
-        benchmark_model=benchmark_model,
         tier_labels=tier_labels,
     )
     fold_metrics = _score_folds(
-        base, challenger_model=challenger_model, benchmark_model=benchmark_model
+        base,
+        challenger_model=challenger_model,
+        benchmark_model=None if benchmark is None else benchmark.model,
+        metric_names=metric_names,
     )
 
     return EvaluateOutputs(
-        per_series_comparison=_stamp_lineage(base, identity),
-        fold_metrics=_stamp_lineage(fold_metrics, identity),
-        period_metrics=_stamp_lineage(_derive(fold_metrics, _PERIOD_KEYS), identity),
-        summary_metrics=_stamp_lineage(_derive(fold_metrics, _SCORE_KEYS), identity),
+        per_series_comparison=base,
+        fold_metrics=fold_metrics,
+        period_metrics=_derive(fold_metrics, _PERIOD_KEYS),
+        summary_metrics=_derive(fold_metrics, _SCORE_KEYS),
     )
 
 
@@ -807,18 +912,19 @@ def evaluate_impl(
 
     outputs = compute_evaluate_outputs(
         challenger_ms=challenger_ms,
-        benchmark_ms=benchmark_ms,
         calendar_df=calendar_df,
         challenger_model=roles.challenger,
-        benchmark_model=roles.benchmark,
         tier_labels=tuple(modeling.tiering.tier_labels),
-        identity=identity,
+        metric_names=METRIC_NAMES,
+        benchmark=Benchmark(monthly_series=benchmark_ms, model=roles.benchmark),
     )
-    summary = _build_summary(outputs, identity, roles)
+    # Here, not in the pure function: a study scoring a trial has no Train run.
+    stamped = _stamp_outputs(outputs, identity)
+    summary = _build_summary(stamped, identity, roles)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     for field, filename in _OUTPUT_FILENAMES.items():
-        getattr(outputs, field).to_parquet(out_dir / filename, index=False)
+        getattr(stamped, field).to_parquet(out_dir / filename, index=False)
 
     manifest = _build_manifest(summary, identity, modeling)
     # evaluate_manifest.json written is the step's completion marker. Keep this last.

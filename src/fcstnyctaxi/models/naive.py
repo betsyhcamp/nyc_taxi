@@ -5,9 +5,17 @@ from statsforecast.models import Naive
 from fcstnyctaxi.models._utils import _align_ds_dtype, _ensure_unique_id_column
 
 
-def naive_weekly(train_df: pd.DataFrame, horizon: int, freq, **kwargs) -> pd.DataFrame:
-    """Produce Naive forecast given historical data, horizon, frequency.
-    **kwargs: Accepted for tsbricks compatibility; ignored."""
+def naive_weekly(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq,
+    future_x_df: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """Repeat each series' last value ``horizon`` steps ahead.
+
+    ``future_x_df`` is accepted and unused: the notebook loop always passes the raw
+    calendar. No ``**kwargs``, so a misspelled hyperparameter raises.
+    """
 
     train_df = _align_ds_dtype(train_df, freq)
     train_df = train_df.astype({"y": "float64"})

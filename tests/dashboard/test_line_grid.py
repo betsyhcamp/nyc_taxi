@@ -18,14 +18,14 @@ from streamlit.testing.v1 import AppTest
 from dashboard.shared import axes, palette
 from dashboard.train import line_grid
 from fcstnyctaxi.core.train import backtest_impl
-from fcstnyctaxi.core.train.evaluate_impl import compute_evaluate_outputs
+from fcstnyctaxi.core.train.evaluate_impl import Benchmark, compute_evaluate_outputs
+from fcstnyctaxi.lib.fold_metrics import METRIC_NAMES
 from fcstnyctaxi.lib.monthly_aggregation import (
     attach_tier_and_weight,
     build_monthly_forecast_vs_actual,
     compute_actual_monthly_totals,
 )
 from fcstnyctaxi.lib.period_utils import assign_tiers, compute_series_weights
-from fcstnyctaxi.schemas.run_identity import TrainRunIdentity
 
 CHALLENGER = "model_a"
 BENCHMARK = "model_b"
@@ -164,22 +164,16 @@ def _grid(
     """Every frame a facet reads, each through its producer, over `snapshot`."""
     calendar = _calendar()
     raw = {role: _raw_cv_forecasts(model, snapshot) for role, model in models.items()}
-    identity = TrainRunIdentity(
-        git_hash="0" * 40,
-        feature_run_id="feature_run",
-        train_run_id="train-20250101t000000000000z",
-        panel_uri="gs://bucket/panel.parquet",
-        calendar_uri="gs://bucket/calendar.parquet",
-        additional_exog_uri="gs://bucket/exog.parquet",
-    )
     table = compute_evaluate_outputs(
         challenger_ms=_monthly_series(snapshot, raw["challenger"]),
-        benchmark_ms=_monthly_series(snapshot, raw["benchmark"]),
         calendar_df=calendar,
         challenger_model=models["challenger"],
-        benchmark_model=models["benchmark"],
         tier_labels=TIER_LABELS,
-        identity=identity,
+        metric_names=METRIC_NAMES,
+        benchmark=Benchmark(
+            monthly_series=_monthly_series(snapshot, raw["benchmark"]),
+            model=models["benchmark"],
+        ),
     ).per_series_comparison
     weekly = line_grid.reindex_weeks(snapshot, calendar)
     return line_grid.GridData(

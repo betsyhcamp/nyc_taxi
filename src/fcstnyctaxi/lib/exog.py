@@ -1,7 +1,7 @@
 import pandas as pd
 from pandas.api.types import is_numeric_dtype
 
-from fcstnyctaxi.schemas.run_outputs import JOIN_KEYS
+from fcstnyctaxi.schemas.run_outputs import ADDITIONAL_EXOG_REQUIRED_COLUMNS, JOIN_KEYS
 
 
 def _require_unique_calendar_dates(calendar_df: pd.DataFrame) -> None:
@@ -21,6 +21,18 @@ def _require_comparable_series_ids(
         raise ValueError(
             f"panel unique_id is {panel_ids.dtype} and the additional exogenous "
             f"file's is {exog_ids.dtype}: the two artifacts key series differently."
+        )
+
+
+def _require_no_file_features(exog_features: tuple[str, ...]) -> None:
+    """With no file, a feature only the file carries would be selected from nothing."""
+    from_file = [
+        name for name in exog_features if name in ADDITIONAL_EXOG_REQUIRED_COLUMNS
+    ]
+    if from_file:
+        raise ValueError(
+            f"exog_features {from_file} come from the additional exogenous file, and "
+            "no additional exogenous file was supplied."
         )
 
 
@@ -63,7 +75,7 @@ def _require_complete_coverage(
 def build_exog_frame(
     panel_df: pd.DataFrame,
     calendar_df: pd.DataFrame,
-    additional_exog_df: pd.DataFrame,
+    additional_exog_df: pd.DataFrame | None,
     *,
     exog_features: tuple[str, ...],
 ) -> pd.DataFrame:
@@ -78,24 +90,36 @@ def build_exog_frame(
     Args:
         panel_df: The trimmed panel, whose keys the coverage check is made against.
         calendar_df: The trimmed fiscal calendar, unique on `ds`.
-        additional_exog_df: The trimmed exogenous features file, which drives.
+        additional_exog_df: The trimmed exogenous features file, which drives. None
+            makes the row set every panel series over every calendar date.
         exog_features: Columns to carry, from either contract, in declaration order.
 
     Raises:
-        ValueError: On a repeated calendar date, a panel and a file that key series
-            differently, a duplicate assembled key, a changed panel row count, or a
-            coverage gap.
+        ValueError: On a repeated calendar date, a feature from the file with no
+            file, a panel and a file that key series differently, a duplicate
+            assembled key, a changed panel row count, or a coverage gap.
 
     Returns:
         pd.DataFrame: Columns `unique_id`, `ds`, then `exog_features`.
     """
     _require_unique_calendar_dates(calendar_df)
-    _require_comparable_series_ids(panel_df, additional_exog_df)
+    if additional_exog_df is None:
+        _require_no_file_features(exog_features)
+        # Every calendar date, not the panel's own rows: MLForecast forecasts each
+        # series from its own last date, so a series that stopped before the origin
+        # needs rows past it (measured: "new_data must be of size N" otherwise).
+        rows = pd.MultiIndex.from_product(
+            [panel_df["unique_id"].unique(), calendar_df["ds"]],
+            names=["unique_id", "ds"],
+        ).to_frame(index=False)
+    else:
+        _require_comparable_series_ids(panel_df, additional_exog_df)
+        rows = additional_exog_df
 
     # Both frames arrive trimmed to their own contracts, which share no column but
     # ds, so the merged frame is the two contracts side by side and exog_features
     # selects across it without knowing which artifact declares which name.
-    exog_df = additional_exog_df.merge(calendar_df, on="ds", how="left")
+    exog_df = rows.merge(calendar_df, on="ds", how="left")
     exog_df = exog_df[[*JOIN_KEYS, *exog_features]]
     _require_unique_exog_keys(exog_df)
 

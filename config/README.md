@@ -188,8 +188,8 @@ tsbricks-owned destination only if it uses a tsbricks schema.
 
 ## One slice vocabulary
 
-The three slices are **`feature`, `train`, `inference`**, and those exact tokens are
-used everywhere a slice appears:
+The three pipeline slices are **`feature`, `train`, `inference`**, and those exact
+tokens are used everywhere a slice appears:
 
 ```
 config/<slice>/                     these directories
@@ -200,6 +200,11 @@ schemas/config/<slice>.py           destination schemas
 <slice>-<timestamp>[-local]         the run-id value
 artifact_registry.images.<slice>    image references
 ```
+
+A fourth token, `modeldev`, names the model development harness. It appears only in
+the storage convention (`<env>/modeldev/<study_id>/`) and the run-id value
+(`modeldev-<timestamp>`): there is no `config/modeldev/`, `core/modeldev/`,
+component or image.
 
 `train`, not `training`. GCP resource names follow the vocabulary too: the
 Vertex pipeline is `fcst-train-pipeline`, and the container images are the flat

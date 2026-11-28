@@ -12,10 +12,10 @@ tsbricks classes stay in tsbricks. The rules this config tree follows are in
 
 from typing import Literal
 
-SliceName = Literal["feature", "train", "inference"]
-"""The three pipelines, as a closed vocabulary — and the project's **only** one.
+SliceName = Literal["feature", "train", "inference", "modeldev"]
+"""The slices, as a closed vocabulary, and the project's **only** one.
 
-The same three tokens name every place a slice appears:
+The three pipelines' tokens name every place a slice appears:
 
     config/<slice>/                        configuration fragments
     core/<slice>/, components/<slice>/     code layout
@@ -24,6 +24,10 @@ The same three tokens name every place a slice appears:
     <slice>_run_id                         the run-id field name
     <slice>-<timestamp>[-local]            the run-id value
     artifact_registry.images.<slice>       image references
+
+``modeldev`` names the model development harness, and appears only in the storage
+convention and the run-id value: no ``config/modeldev/``, ``core/modeldev/``,
+components or image.
 
 ``lib/storage_layout.build_run_root`` is the first consumer: it types the slice
 segment and checks membership with ``get_args``, since no type checker runs in CI.
