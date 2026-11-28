@@ -1,4 +1,5 @@
 import copy
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -6,6 +7,7 @@ from typing import Any
 import pytest
 import yaml
 
+from fcstnyctaxi.lib.utils import get_project_root_dir
 from modeldev import study_config
 from modeldev.study_config import StudyConfig, load_study_config
 
@@ -73,6 +75,14 @@ pruner: wilcoxon
 n_trials: 20
 fold_artifacts: last_per_month
 """
+
+
+@pytest.fixture
+def config_dir(tmp_path: Path) -> Path:
+    """A copy of the repo's config tree, for tests that edit a Train layer."""
+    copied = tmp_path / "config"
+    shutil.copytree(get_project_root_dir() / "config", copied)
+    return copied
 
 
 @pytest.fixture
