@@ -3,6 +3,12 @@
 
 minimum_pre_commit_version: "3.5.0"
 
+# Match .python-version. Unpinned, pre-commit-uv builds hook venvs on uv's
+# minor-version link, which records "3.12" and fails pre-commit's health check.
+# Bare, since pre-commit ignores "python3.12.16".
+default_language_version:
+  python: "3.12.16"
+
 exclude: '(\.ipynb$|^notebooks/)'
 
 repos:
