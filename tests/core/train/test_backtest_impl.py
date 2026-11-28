@@ -15,6 +15,7 @@ from fcstnyctaxi.core.train.backtest_impl import (
     _OUTPUT_FILENAMES,
     BacktestOutputs,
     BacktestSummary,
+    FoldArtifacts,
     _build_manifest,
     _origin_label,
     backtest_impl,
@@ -33,6 +34,7 @@ from fcstnyctaxi.lib.config.composition import (
 from fcstnyctaxi.lib.config.loading import _load_config_file
 from fcstnyctaxi.lib.monthly_aggregation import attach_tier_and_weight
 from fcstnyctaxi.lib.period_utils import (
+    ORIGIN_TIME_UNIT,
     derive_start_months,
     generate_origins_for_periods,
     last_complete_actual_month,
@@ -75,12 +77,16 @@ _fit_calls: list[int] = []
 _exog_columns_seen: list[list[str] | None] = []
 """The columns each fake-model call was handed, or None for no frame."""
 
+_artifacts_returned: list[tuple[pd.Timestamp, pd.DataFrame, object]] = []
+"""Each artifact fake's training end, fitted values and model, as it returned them."""
+
 
 @pytest.fixture(autouse=True)
 def _reset_fit_calls() -> None:
     """Module state, so every test starts from empty."""
     _fit_calls.clear()
     _exog_columns_seen.clear()
+    _artifacts_returned.clear()
 
 
 def _fake_model_callable(
@@ -107,6 +113,20 @@ def _fake_model_callable(
             "ypred": [float(last_value[uid]) for uid in ids for _ in future],
         }
     )
+
+
+def _fake_model_with_artifacts(
+    train_df: pd.DataFrame,
+    horizon: int,
+    future_x_df: pd.DataFrame | None = None,
+    **kwargs: Any,
+) -> tuple[pd.DataFrame, pd.DataFrame, object]:
+    """The forecast-only fake's forecast, plus fitted values and a model object."""
+    forecast = _fake_model_callable(train_df, horizon, future_x_df, **kwargs)
+    fitted = train_df[["unique_id", "ds"]].assign(ypred=train_df["y"])
+    model = object()
+    _artifacts_returned.append((train_df["ds"].max(), fitted, model))
+    return forecast, fitted, model
 
 
 @pytest.fixture
@@ -155,14 +175,16 @@ def modeling() -> TrainModelingConfig:
     return _shipped_modeling()
 
 
-def _cfg(origins: list[tuple[int, int]]) -> BacktestConfig:
+def _cfg(
+    origins: list[tuple[int, int]], fake: str = "_fake_model_callable"
+) -> BacktestConfig:
     """Compose off the production tree; origins are (week index, horizon)."""
     return merge_configs(
         CONFIG_DIR / "base" / "data.yaml",
         CONFIG_DIR / "train" / "backtest.yaml",
         {
             "model": {
-                "fit_predict_callable": "test_backtest_impl._fake_model_callable",
+                "fit_predict_callable": f"test_backtest_impl.{fake}",
                 "hyperparameters": {"freq": "W-SUN"},
             },
             "cross_validation": {
@@ -249,6 +271,122 @@ def test_a_model_with_no_features_is_handed_no_frame(
     )
 
     assert _exog_columns_seen == [None] * len(_TWO_ORIGINS)
+
+
+# ================================================
+# Fold artifacts: the chosen folds' fitted values and models
+# ================================================
+
+
+def _run_keeping(
+    ts_df: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    modeling: TrainModelingConfig,
+    return_fold_artifacts: Any,
+    fake: str = "_fake_model_with_artifacts",
+) -> BacktestOutputs:
+    """The two-origin backtest on a fake, keeping the folds named."""
+    return compute_backtest_outputs(
+        cfg=_cfg(_TWO_ORIGINS, fake),
+        modeling=modeling,
+        ts_df=ts_df,
+        calendar_df=calendar_df,
+        additional_exog_df=None,
+        exog_features=_NO_EXOG,
+        return_fold_artifacts=return_fold_artifacts,
+    )
+
+
+_ORIGINS = [_WEEKS[index] for index, _ in _TWO_ORIGINS]
+
+
+def test_no_fold_artifacts_are_kept_unless_asked(
+    ts_df: pd.DataFrame, calendar_df: pd.DataFrame, modeling: TrainModelingConfig
+) -> None:
+    """Train never opts in, so it holds no models in memory."""
+    outputs = _run_keeping(ts_df, calendar_df, modeling, None)
+
+    assert outputs.fold_artifacts is None
+    # Self-check: the fake did return artifacts, so None was a choice.
+    assert len(_artifacts_returned) == len(_TWO_ORIGINS)
+
+
+def test_all_keeps_every_fold_of_the_call(
+    ts_df: pd.DataFrame, calendar_df: pd.DataFrame, modeling: TrainModelingConfig
+) -> None:
+    """The caller need not restate the origins it already passed."""
+    outputs = _run_keeping(ts_df, calendar_df, modeling, "all")
+
+    assert outputs.fold_artifacts is not None
+    assert set(outputs.fold_artifacts) == set(_ORIGINS)
+
+
+def test_a_frozenset_keeps_exactly_its_origins_whatever_their_unit(
+    ts_df: pd.DataFrame, calendar_df: pd.DataFrame, modeling: TrainModelingConfig
+) -> None:
+    """Another fold kept would cost a model's memory; keys are the normalized origin."""
+    chosen = _ORIGINS[1]
+
+    outputs = _run_keeping(
+        ts_df, calendar_df, modeling, frozenset({chosen.as_unit("s")})
+    )
+
+    assert outputs.fold_artifacts is not None
+    assert list(outputs.fold_artifacts) == [chosen]
+    assert next(iter(outputs.fold_artifacts)).unit == ORIGIN_TIME_UNIT
+
+
+def test_the_artifacts_are_the_objects_the_callable_returned(
+    ts_df: pd.DataFrame, calendar_df: pd.DataFrame, modeling: TrainModelingConfig
+) -> None:
+    """No y join and no transform handling: exactly what the model handed back."""
+    outputs = _run_keeping(ts_df, calendar_df, modeling, "all")
+
+    assert outputs.fold_artifacts is not None
+    # Self-check: each fold trains up to its own origin, which is how they pair.
+    assert [train_end for train_end, _, _ in _artifacts_returned] == _ORIGINS
+    for train_end, fitted, model in _artifacts_returned:
+        kept = outputs.fold_artifacts[train_end]
+        assert kept.fitted_values is fitted
+        assert kept.model is model
+
+
+def test_a_forecast_only_model_keeps_none_for_both(
+    ts_df: pd.DataFrame, calendar_df: pd.DataFrame, modeling: TrainModelingConfig
+) -> None:
+    """A zero-shot model has no fitted values or model, and that is not an error."""
+    outputs = _run_keeping(
+        ts_df, calendar_df, modeling, "all", fake="_fake_model_callable"
+    )
+
+    assert outputs.fold_artifacts is not None
+    assert set(outputs.fold_artifacts) == set(_ORIGINS)
+    for kept in outputs.fold_artifacts.values():
+        assert kept == FoldArtifacts(fitted_values=None, model=None)
+
+
+@pytest.mark.parametrize(
+    ("return_fold_artifacts", "message"),
+    [
+        ("every", 'must be None, "all" or a frozenset'),
+        (frozenset(), "is an empty set, which selects no folds"),
+        (frozenset({_WEEKS[8]}), "not origins of this call"),
+        (frozenset({_WEEKS[7].date()}), "Origins must be pd.Timestamp"),
+    ],
+    ids=["other_string", "empty_set", "not_an_origin", "a_date"],
+)
+def test_a_fold_selection_that_matches_nothing_raises_before_the_loop(
+    ts_df: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    modeling: TrainModelingConfig,
+    return_fold_artifacts: Any,
+    message: str,
+) -> None:
+    """A selection filtered with the wrong origin type comes out empty or unmatched."""
+    with pytest.raises(ValueError, match=message):
+        _run_keeping(ts_df, calendar_df, modeling, return_fold_artifacts)
+
+    assert _fit_calls == []
 
 
 # ================================================

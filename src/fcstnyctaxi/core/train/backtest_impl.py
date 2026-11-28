@@ -9,7 +9,7 @@ import shutil
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pandas as pd
 import yaml
@@ -81,13 +81,23 @@ _MANIFEST_FILENAME = "backtest_manifest.json"
 
 
 @dataclass(frozen=True)
+class FoldArtifacts:
+    """One fold's fitted values and model, as the callable returned them."""
+
+    fitted_values: pd.DataFrame | None
+    model: Any | None
+
+
+@dataclass(frozen=True)
 class BacktestOutputs:
-    """The four frames the sidecar persists; the field names are the filenames."""
+    """The four frames the sidecar persists, named as their files, plus the optional
+    fold artifacts, which no sidecar writes."""
 
     monthly_series: pd.DataFrame
     monthly_forecast_components: pd.DataFrame
     metrics: pd.DataFrame
     raw_cv_forecasts: pd.DataFrame
+    fold_artifacts: dict[pd.Timestamp, FoldArtifacts] | None = None
 
 
 @dataclass(frozen=True)
@@ -167,6 +177,39 @@ def _require_mapped_forecast_origins(cv_forecasts_df: pd.DataFrame) -> None:
         )
 
 
+def _selected_fold_origins(
+    return_fold_artifacts: frozenset[pd.Timestamp] | Literal["all"] | None,
+    origins: list,
+) -> frozenset | None:
+    """The origins whose artifacts to keep, refused unless each is one of this
+    call's. Timestamps match across units by hash; a date or a string never does."""
+    if return_fold_artifacts is None:
+        return None
+    if isinstance(return_fold_artifacts, str):
+        if return_fold_artifacts != "all":
+            raise ValueError(
+                'return_fold_artifacts must be None, "all" or a frozenset of '
+                f"origins, got {return_fold_artifacts!r}."
+            )
+        return frozenset(origins)
+    if not return_fold_artifacts:
+        raise ValueError(
+            "return_fold_artifacts is an empty set, which selects no folds: name at "
+            "least one origin, or pass None to collect none."
+        )
+    known = set(origins)
+    unknown = sorted(
+        (origin for origin in return_fold_artifacts if origin not in known), key=str
+    )
+    if unknown:
+        raise ValueError(
+            f"return_fold_artifacts names {unknown[:5]}, which are not origins of this "
+            "call. Origins must be pd.Timestamp: a datetime.date or a string never "
+            "matches."
+        )
+    return frozenset(return_fold_artifacts)
+
+
 def compute_backtest_outputs(
     *,
     cfg: BacktestConfig,
@@ -175,6 +218,7 @@ def compute_backtest_outputs(
     calendar_df: pd.DataFrame,
     additional_exog_df: pd.DataFrame | None,
     exog_features: tuple[str, ...],
+    return_fold_artifacts: frozenset[pd.Timestamp] | Literal["all"] | None = None,
 ) -> BacktestOutputs:
     """Run the composable fold loop for one model config.
 
@@ -191,14 +235,20 @@ def compute_backtest_outputs(
         exog_features: Columns this model consumes, from either contract and from
             its `model_settings` entry. Empty for a model that takes none, which
             then receives no frame.
+        return_fold_artifacts: Whose fitted values and model to keep, in memory:
+            None keeps none, "all" every fold of this call, a frozenset of
+            `pd.Timestamp` origins exactly those folds.
 
     Raises:
         ValueError: If origins repeat, if the fold count disagrees with the
             origin/horizon pairs, if a raw forecast row ends with a null origin, if
-            `monthly_series` keys are not unique, or on a failed exogenous join.
+            `monthly_series` keys are not unique, on a failed exogenous join, or if
+            `return_fold_artifacts` is another string, an empty set, or names an
+            origin this call does not run.
 
     Returns:
-        BacktestOutputs: The four frames, one per sidecar file.
+        BacktestOutputs: The four frames, one per sidecar file, and any kept folds'
+            artifacts.
     """
     # Optional in the tsbricks schema, always declared by the composed config.
     period_col = cast(AggregationConfig, cfg.aggregation).period_col
@@ -222,6 +272,10 @@ def compute_backtest_outputs(
 
     _require_unique_origins(origin_horizon_pairs)
     _require_matching_fold_count(cv_folds, origin_horizon_pairs)
+    selected = _selected_fold_origins(
+        return_fold_artifacts, [origin for origin, _ in origin_horizon_pairs]
+    )
+    fold_artifacts: dict[pd.Timestamp, FoldArtifacts] = {}
 
     fraction_by_origin = calendar_df.set_index("ds")["origin_month_fraction_elapsed"]
 
@@ -264,9 +318,13 @@ def compute_backtest_outputs(
         # until a committed regression golden can protect the answer.
         _ = apply_transforms(val, fitted_transforms)  # here for consistency
 
-        forecast_df, _fitted, _model_obj = invoke_model(
+        forecast_df, fitted_df, model_obj = invoke_model(
             train_t, cfg.model, fold_horizon, future_x_df=exog_df
         )
+        if selected is not None and fold_origin in selected:
+            fold_artifacts[fold_origin] = FoldArtifacts(
+                fitted_values=fitted_df, model=model_obj
+            )
 
         forecast_original_scale = inverse_transforms(forecast_df, fitted_transforms)
         per_fold_forecasts[fold_id] = forecast_original_scale
@@ -366,6 +424,7 @@ def compute_backtest_outputs(
         monthly_forecast_components=monthly_forecast_components_df,
         metrics=backtest_results.cv.metrics,
         raw_cv_forecasts=cv_forecasts_df,
+        fold_artifacts=None if selected is None else fold_artifacts,
     )
 
 
