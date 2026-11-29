@@ -57,11 +57,14 @@ elsewhere is refused before its module is imported.
 **Each name in one place.** A name in two of `features`, `fixed_hyperparameters` and
 `search_space` is refused. Hyperparameters end in the fit callable when one is
 declared, otherwise in the fit-and-predict callable. That endpoint must declare no
-`**kwargs` and must name every hyperparameter, so a misspelling fails at load.
+`**kwargs` and must name every hyperparameter, so a misspelling fails at load. With a
+declared fit, the fit-and-predict callable must take every hyperparameter too, by name
+or through `**kwargs`. Every required parameter of either must be supplied.
 
 **`n_jobs` is fixed at 1.** It is never searched, and wherever the endpoint takes it,
-the fixed value, or else the default, must be 1. `OMP_NUM_THREADS=1` caps XGBoost but
-not LightGBM, and one thread keeps a run reproducible.
+the value the study sets in `features` or `fixed_hyperparameters`, or else the default,
+must be the integer 1. `OMP_NUM_THREADS=1` caps XGBoost but not LightGBM, and one
+thread keeps a run reproducible.
 
 **`freq` is a fixed hyperparameter** because tsbricks hands a callable only its
 hyperparameters, `predict_params` and `future_x_df`. Neither `freq` nor `lags` can be

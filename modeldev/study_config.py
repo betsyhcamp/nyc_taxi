@@ -4,6 +4,7 @@ import inspect
 import itertools
 import math
 import re
+from collections.abc import Mapping
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -440,51 +441,87 @@ def _require_a_home(field: str, dotted_path: str) -> None:
 def _resolve(field: str, dotted_path: str) -> Any:
     """Import a callable; ``_require_a_home`` has refused a path without a dot."""
     try:
-        return dynamic_import(dotted_path)
+        resolved = dynamic_import(dotted_path)
     except (ModuleNotFoundError, AttributeError) as error:
         raise ValueError(f"{field} {dotted_path!r} does not resolve: {error}") from None
-
-
-def _check_the_endpoint(
-    config: StudyConfig, field: str, dotted_path: str, endpoint: Any
-) -> None:
-    """Each hyperparameter must name a parameter of the strict endpoint, and a thread
-    count must resolve to 1."""
-    parameters = inspect.signature(endpoint).parameters
-    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+    if not callable(resolved):
         raise ValueError(
-            f"{field} {dotted_path!r} takes **kwargs, which would swallow a misspelled "
-            "hyperparameter: declare the fit callable, or make the callable strict."
+            f"{field} {dotted_path!r} is not callable: it is a "
+            f"{type(resolved).__name__}. Name a function on the pipeline contract."
         )
-    named = {
-        name for name, p in parameters.items() if p.kind in _KEYWORD_KINDS
-    } - _DATA_PARAMETERS
+    return resolved
+
+
+def _takes_var_keyword(parameters: Mapping[str, inspect.Parameter]) -> bool:
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+
+
+def _check_the_hyperparameters_reach(
+    config: StudyConfig,
+    field: str,
+    dotted_path: str,
+    parameters: Mapping[str, inspect.Parameter],
+) -> None:
+    """Each hyperparameter must be a named parameter unless the callable takes
+    ``**kwargs``, and each required parameter must be supplied."""
     places = {
         "model.features": config.model.features.arguments,
         "model.fixed_hyperparameters": config.model.fixed_hyperparameters,
         "search_space": config.search_space,
     }
-    for place, names in places.items():
-        unknown = sorted(set(names) - named)
-        if unknown:
-            raise ValueError(
-                f"{place} names {unknown}, which {field} {dotted_path!r} does not "
-                f"take; it takes {sorted(named)}."
-            )
-    if "n_jobs" in parameters:
-        n_jobs = config.model.fixed_hyperparameters.get(
-            "n_jobs", parameters["n_jobs"].default
+    keywords = {name: p for name, p in parameters.items() if p.kind in _KEYWORD_KINDS}
+    named = set(keywords) - _DATA_PARAMETERS
+    if not _takes_var_keyword(parameters):
+        for place, names in places.items():
+            unknown = sorted(set(names) - named)
+            if unknown:
+                raise ValueError(
+                    f"{place} names {unknown}, which {field} {dotted_path!r} does not "
+                    f"take; it takes {sorted(named)}."
+                )
+    required = {
+        name for name in named if keywords[name].default is inspect.Parameter.empty
+    }
+    missing = sorted(required.difference(*places.values()))
+    if missing:
+        raise ValueError(
+            f"{field} {dotted_path!r} requires {missing}, which the study does not "
+            "supply; set them in model.fixed_hyperparameters."
         )
-        if n_jobs != 1:
+
+
+def _check_the_endpoint(
+    config: StudyConfig, field: str, dotted_path: str, endpoint: Any
+) -> None:
+    """The endpoint must be strict and take the hyperparameters, and a thread count
+    must resolve to the integer 1."""
+    parameters = inspect.signature(endpoint).parameters
+    if _takes_var_keyword(parameters):
+        raise ValueError(
+            f"{field} {dotted_path!r} takes **kwargs, which would swallow a misspelled "
+            "hyperparameter: declare the fit callable, or make the callable strict."
+        )
+    _check_the_hyperparameters_reach(config, field, dotted_path, parameters)
+    if "n_jobs" in parameters:
+        # _each_name_in_one_place keeps the two disjoint, so neither overrides.
+        settings = {
+            **config.model.features.arguments,
+            **config.model.fixed_hyperparameters,
+        }
+        n_jobs = settings.get("n_jobs", parameters["n_jobs"].default)
+        # type(...) is int: True and 1.0 both equal 1.
+        if not (type(n_jobs) is int and n_jobs == 1):
             raise ValueError(
-                f"{field} {dotted_path!r} would run n_jobs={n_jobs}; set "
+                f"{field} {dotted_path!r} would run n_jobs={n_jobs!r}; set "
                 "model.fixed_hyperparameters.n_jobs to 1, since more threads make a "
                 "fit irreproducible."
             )
 
 
 def _check_callables(config: StudyConfig) -> None:
-    """Every home before any import, then the endpoint: the fit when one is declared."""
+    """Every home before any import, then the endpoint: the fit when one is declared.
+    A declared fit's wrapper is checked too, since tsbricks hands it the
+    hyperparameters first."""
     declared = {
         "model.fit_predict_callable": config.model.fit_predict_callable,
         "model.fit_callable": config.model.fit_callable,
@@ -500,6 +537,14 @@ def _check_callables(config: StudyConfig) -> None:
         else "model.fit_predict_callable"
     )
     _check_the_endpoint(config, endpoint, declared[endpoint], resolved[endpoint])
+    if config.model.fit_callable is not None:
+        wrapper = "model.fit_predict_callable"
+        _check_the_hyperparameters_reach(
+            config,
+            wrapper,
+            declared[wrapper],
+            inspect.signature(resolved[wrapper]).parameters,
+        )
 
 
 def load_study_config(path: Path) -> StudyConfig:

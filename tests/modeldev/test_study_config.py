@@ -523,3 +523,60 @@ def test_a_fixed_thread_count_above_1_is_refused(load_variant: LoadVariant) -> N
     """The fixed value wins over the signature's default, so it is checked too."""
     with pytest.raises(ValueError, match="model.fixed_hyperparameters.n_jobs to 1"):
         load_variant({"model.fixed_hyperparameters.n_jobs": 2})
+
+
+@pytest.mark.parametrize("field", _CALLABLE_FIELDS)
+def test_a_path_to_something_not_callable_is_refused(
+    load_variant: LoadVariant, field: str
+) -> None:
+    """A module imports cleanly and fails only when the study first calls it."""
+    with pytest.raises(
+        ValueError,
+        match=re.escape(f"model.{field} 'stand_in_models.pd' is not callable"),
+    ):
+        load_variant({f"model.{field}": "stand_in_models.pd"})
+
+
+def test_a_required_parameter_the_study_does_not_supply_is_refused(
+    load_variant: LoadVariant,
+) -> None:
+    """The fit has no default for freq, so it would fail at its first call."""
+    with pytest.raises(ValueError, match=re.escape("requires ['freq']")):
+        load_variant({"model.fixed_hyperparameters": {"n_jobs": 1}})
+
+
+def test_a_strict_wrapper_of_a_declared_fit_must_take_every_hyperparameter(
+    load_variant: LoadVariant,
+) -> None:
+    """tsbricks hands the wrapper the hyperparameters first; it would refuse lags."""
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "model.features names ['lags'], which model.fit_predict_callable"
+        ),
+    ):
+        load_variant(
+            {"model.fit_predict_callable": "stand_in_models.zero_shot_fit_predict"}
+        )
+
+
+def test_a_thread_count_among_the_feature_arguments_is_checked(
+    load_variant: LoadVariant,
+) -> None:
+    """The fit receives n_jobs from either place, so either must hold 1."""
+    with pytest.raises(ValueError, match="would run n_jobs=2"):
+        load_variant(
+            {
+                "model.features.n_jobs": 2,
+                "model.fixed_hyperparameters": {"freq": "W-SUN"},
+            }
+        )
+
+
+@pytest.mark.parametrize("n_jobs", [True, 1.0], ids=["boolean", "float"])
+def test_a_thread_count_equal_to_1_but_not_the_integer_is_refused(
+    load_variant: LoadVariant, n_jobs: Any
+) -> None:
+    """True and 1.0 compare equal to 1, though a library may not read them as 1."""
+    with pytest.raises(ValueError, match="model.fixed_hyperparameters.n_jobs to 1"):
+        load_variant({"model.fixed_hyperparameters.n_jobs": n_jobs})
