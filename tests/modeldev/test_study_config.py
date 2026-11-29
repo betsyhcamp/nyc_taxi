@@ -67,6 +67,22 @@ _SCHEMA_FAULTS = [
     ),
     pytest.param(_N_JOBS_SEARCHED, "search_space.n_jobs", id="n_jobs_searched"),
     pytest.param(
+        {
+            "model.fixed_hyperparameters": {"n_jobs": 1},
+            "search_space.freq": {"type": "int", "low": 1, "high": 4},
+        },
+        "search_space.freq",
+        id="freq_searched",
+    ),
+    pytest.param(
+        {
+            "model.features": {"exog_features": ["fiscal_month", "week_sin"]},
+            "search_space.lags": {"type": "int", "low": 1, "high": 52},
+        },
+        "search_space.lags",
+        id="lags_searched",
+    ),
+    pytest.param(
         {"model.features.exog_features": ["not_a_column"]},
         "model.features.exog_features",
         id="exog_outside_trains_rule",

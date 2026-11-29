@@ -67,9 +67,9 @@ must be the integer 1. `OMP_NUM_THREADS=1` caps XGBoost but not LightGBM, and on
 thread keeps a run reproducible.
 
 **`freq` is a fixed hyperparameter** because tsbricks hands a callable only its
-hyperparameters, `predict_params` and `future_x_df`. Neither `freq` nor `lags` can be
-searched, since a range is only `int` or `float`. `rolling_mean_window` can be; the
-example holds it fixed by choice.
+hyperparameters, `predict_params` and `future_x_df`. `freq` and `lags`, like `n_jobs`,
+are refused from the search space, since a range yields only a number.
+`rolling_mean_window` can be searched; the example holds it fixed by choice.
 
 **Months are always listed.** `EvaluationPeriods` says `null` means derive the months
 from the panel; studies must list `start_months` in both windows instead. The windows

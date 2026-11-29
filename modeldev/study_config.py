@@ -41,6 +41,20 @@ _KEYWORD_KINDS = (
     inspect.Parameter.POSITIONAL_OR_KEYWORD,
     inspect.Parameter.KEYWORD_ONLY,
 )
+# Names refused from search_space, each with its reason.
+_UNSEARCHABLE = {
+    "n_jobs": (
+        "fix it at 1 in model.fixed_hyperparameters, since more threads make a fit "
+        "irreproducible"
+    ),
+    "freq": (
+        "it is a frequency alias, which a numeric range cannot produce; set it in "
+        "model.fixed_hyperparameters"
+    ),
+    "lags": (
+        "it is a list, which a numeric range cannot produce; set it in model.features"
+    ),
+}
 
 
 class StudyInputs(BaseModel):
@@ -278,13 +292,10 @@ class StudyConfig(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _n_jobs_is_not_searched(self) -> "StudyConfig":
-        if "n_jobs" in self.search_space:
-            raise ValueError(
-                "search_space.n_jobs is searched; fix it at 1 in "
-                "model.fixed_hyperparameters, since more threads make a fit "
-                "irreproducible."
-            )
+    def _unsearchable_names_are_not_searched(self) -> "StudyConfig":
+        for name, reason in _UNSEARCHABLE.items():
+            if name in self.search_space:
+                raise ValueError(f"search_space.{name} is searched; {reason}.")
         return self
 
     @model_validator(mode="after")
