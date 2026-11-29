@@ -214,6 +214,20 @@ def test_an_unknown_key_is_refused(load_variant: LoadVariant, dotted: str) -> No
         load_variant({dotted: 1})
 
 
+def test_a_repeated_key_is_refused(
+    study_config_yaml: str, load_study_text: Callable[[str], StudyConfig]
+) -> None:
+    """PyYAML keeps the last of a repeated key, so the study would run only that one."""
+    search = "search_space:\n"
+    assert study_config_yaml.count(search) == 1
+    repeated = study_config_yaml.replace(
+        search, search + "  alpha: {type: float, low: 0.5, high: 0.9}\n"
+    )
+
+    with pytest.raises(ValueError, match="duplicate config key 'alpha'"):
+        load_study_text(repeated)
+
+
 def test_a_local_path_and_no_test_window_are_accepted(
     load_variant: LoadVariant,
 ) -> None:

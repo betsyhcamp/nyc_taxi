@@ -20,6 +20,7 @@ from pydantic import (
 from tsbricks.runner import dynamic_import
 from yaml.representer import SafeRepresenter
 
+from fcstnyctaxi.lib.config.loading import _load_config_file
 from fcstnyctaxi.lib.fold_metrics import METRIC_NAMES, RELATIVE_METRIC_FNS
 from fcstnyctaxi.schemas.config.train import EvaluationPeriods, ModelSettings
 from fcstnyctaxi.schemas.run_outputs import ADDITIONAL_EXOG_REQUIRED_COLUMNS
@@ -508,15 +509,17 @@ def load_study_config(path: Path) -> StudyConfig:
         path: The study config file.
 
     Raises:
-        ValueError: If a value is text that parses as a number, or a callable is
-            outside ``CALLABLE_HOMES``, does not resolve, or does not take the
-            study's hyperparameters.
+        ValueError: If the file repeats a key, is empty or is not a mapping; if a
+            value is text that parses as a number; or if a callable is outside
+            ``CALLABLE_HOMES``, does not resolve, or does not take the study's
+            hyperparameters.
         ValidationError: If the file does not satisfy ``StudyConfig``.
 
     Returns:
         StudyConfig: The validated study.
     """
-    data = yaml.safe_load(path.read_text())
+    # Train's loader: yaml.safe_load keeps the last of a repeated key, silently.
+    data = _load_config_file(path)
     _refuse_numeric_text(data, "")
     config = StudyConfig.model_validate(data, strict=True)
     _check_callables(config)

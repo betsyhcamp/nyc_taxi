@@ -26,7 +26,9 @@ names. Neither package is installed, so both resolve only from the repo root, as
 ## The study config file
 
 `load_study_config(path)` loads one and runs every check decidable from the file and
-the code it names. Each field, as `studies/xgboost_example.yaml` writes it:
+the code it names. Like Train's loader, it refuses a repeated key, which YAML would
+silently resolve to its last value. Each field, as `studies/xgboost_example.yaml`
+writes it:
 
 | field                                       | holds                                                                                                                                                                             |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
