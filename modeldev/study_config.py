@@ -1,0 +1,624 @@
+"""The study config file: its schema, strict loader, and checks on the code it names."""
+
+import inspect
+import itertools
+import math
+import re
+from collections.abc import Mapping
+from datetime import date
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+import yaml
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+from tsbricks.runner import dynamic_import
+from yaml.representer import SafeRepresenter
+
+from fcstnyctaxi.lib.config.loading import _load_config_file
+from fcstnyctaxi.lib.fold_metrics import METRIC_NAMES, RELATIVE_METRIC_FNS
+from fcstnyctaxi.schemas.config.train import EvaluationPeriods, ModelSettings
+from fcstnyctaxi.schemas.run_outputs import ADDITIONAL_EXOG_REQUIRED_COLUMNS
+
+CALLABLE_HOMES: tuple[str, ...] = ("fcstnyctaxi.models", "experimental_models.pipeline")
+"""The packages holding callables on the pipeline contract. Location is the only signal
+a check can read, since nothing in a callable reveals its contract."""
+
+# Strict here as well as at load, for direct construction; only the strict load call
+# reaches the nested EvaluationPeriods, a lax Train class. ser_json_inf_nan keeps the
+# hash telling infinity and NaN in an Any field from null; by default all dump as null.
+# Pydantic reads it from the model dumped, StudyConfig, for every nested model.
+_SCHEMA = ConfigDict(
+    frozen=True, extra="forbid", strict=True, ser_json_inf_nan="constants"
+)
+_URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+_GCS_URI = re.compile(r"^gs://[^/]+/.+")
+# What tsbricks and the wrapper pass a callable; never a hyperparameter.
+_DATA_PARAMETERS = frozenset({"train_df", "horizon", "exog_df", "future_x_df"})
+_KEYWORD_KINDS = (
+    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    inspect.Parameter.KEYWORD_ONLY,
+)
+# Names refused from search_space, each with its reason.
+_UNSEARCHABLE = {
+    "n_jobs": (
+        "fix it at 1 in model.fixed_hyperparameters, since more threads make a fit "
+        "irreproducible"
+    ),
+    "freq": (
+        "it is a frequency alias, which a numeric range cannot produce; set it in "
+        "model.fixed_hyperparameters"
+    ),
+    "lags": (
+        "it is a list, which a numeric range cannot produce; set it in model.features"
+    ),
+}
+_JSON_SCALARS = (str, int, float, bool, type(None))
+# Optuna 4.6.0 refuses a sampler seed outside 0 to 2**32 - 1.
+_MAX_SEED = 2**32 - 1
+
+
+def _require_json_shapes(value: Any, path: str) -> None:
+    """Refuse what the hash's JSON would not tell apart from another value, such as a
+    date, a set or a mapping with non-text keys."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError(
+                    f"{path or 'A mapping'} has the {type(key).__name__} key {key!r}; "
+                    "keys must be text."
+                )
+            _require_json_shapes(item, f"{path}.{key}" if path else key)
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _require_json_shapes(item, f"{path}[{index}]")
+    elif not isinstance(value, _JSON_SCALARS):
+        raise ValueError(
+            f"{path} is a {type(value).__name__}; a value here must be text, a number, "
+            "a boolean, null, a list or a mapping with text keys."
+        )
+
+
+class StudyInputs(BaseModel):
+    model_config = _SCHEMA
+
+    panel: str
+    calendar: str
+    additional_exog: str | None = None
+
+    @field_validator("panel", "calendar", "additional_exog")
+    @classmethod
+    def _is_a_gcs_uri_or_a_local_path(cls, location: str | None) -> str | None:
+        """Refuse a URI with no bucket, and any URL scheme but gs."""
+        if (
+            location is not None
+            and _URL_SCHEME.match(location)
+            and not _GCS_URI.match(location)
+        ):
+            raise ValueError(
+                f"{location!r} is neither gs://<bucket>/<path> nor a local path."
+            )
+        return location
+
+
+class StudyFeatures(BaseModel):
+    """``exog_features``, and the feature-engineering arguments as extra keys."""
+
+    model_config = ConfigDict(frozen=True, extra="allow", strict=True)
+
+    exog_features: list[str] = Field(default_factory=list)
+
+    @field_validator("exog_features")
+    @classmethod
+    def _are_selectable_by_trains_rule(cls, features: list[str]) -> list[str]:
+        """Train's own rule, by building the class that holds it."""
+        try:
+            ModelSettings(exog_features=features)
+        except ValidationError as error:
+            raise ValueError(str(error.errors()[0]["ctx"]["error"])) from None
+        return features
+
+    @model_validator(mode="after")
+    def _arguments_have_json_shapes(self) -> "StudyFeatures":
+        _require_json_shapes(self.arguments, "")
+        return self
+
+    @property
+    def arguments(self) -> dict[str, Any]:
+        """The feature-engineering arguments, such as ``lags``."""
+        return dict(self.model_extra or {})
+
+
+class StudyModel(BaseModel):
+    model_config = _SCHEMA
+
+    name: str = Field(pattern=r"^[a-z0-9_]+$")
+    fit_predict_callable: str
+    fit_callable: str | None = None
+    save_callable: str | None = None
+    features: StudyFeatures
+    fixed_hyperparameters: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("fixed_hyperparameters")
+    @classmethod
+    def _values_have_json_shapes(cls, fixed: dict[str, Any]) -> dict[str, Any]:
+        _require_json_shapes(fixed, "")
+        return fixed
+
+
+def _require_a_range(low: float, high: float, log: bool) -> None:
+    """Refuse bounds holding a single value, or a log range reaching zero."""
+    if not low < high:
+        raise ValueError(
+            f"low {low} is not below high {high}; a single value belongs in "
+            "model.fixed_hyperparameters."
+        )
+    if log and low <= 0:
+        raise ValueError(f"log needs low above 0, and low is {low}.")
+
+
+class FloatRange(BaseModel):
+    model_config = _SCHEMA
+
+    type: Literal["float"]
+    low: float = Field(allow_inf_nan=False)
+    high: float = Field(allow_inf_nan=False)
+    log: bool = False
+
+    @model_validator(mode="after")
+    def _is_a_range(self) -> "FloatRange":
+        _require_a_range(self.low, self.high, self.log)
+        return self
+
+
+class IntRange(BaseModel):
+    model_config = _SCHEMA
+
+    type: Literal["int"]
+    low: int
+    high: int
+    log: bool = False
+
+    @model_validator(mode="after")
+    def _is_a_range(self) -> "IntRange":
+        _require_a_range(self.low, self.high, self.log)
+        return self
+
+
+def _listed_months(field: str, periods: EvaluationPeriods) -> list[int]:
+    """A window's start months, refused when null or not strictly increasing."""
+    months = periods.start_months
+    if months is None:
+        raise ValueError(f"{field}.start_months is null; a study lists its months.")
+    if any(later <= earlier for earlier, later in itertools.pairwise(months)):
+        raise ValueError(f"{field}.start_months {months} is not strictly increasing.")
+    return months
+
+
+class Objective(BaseModel):
+    model_config = _SCHEMA
+
+    metric: str = "wape"
+    horizon_weights: dict[str, float]
+
+    @field_validator("metric")
+    @classmethod
+    def _is_a_registry_metric(cls, metric: str) -> str:
+        if metric not in METRIC_NAMES:
+            raise ValueError(f"{metric!r} is not one of {list(METRIC_NAMES)}.")
+        return metric
+
+    @field_validator("horizon_weights")
+    @classmethod
+    def _weights_are_positive(cls, weights: dict[str, float]) -> dict[str, float]:
+        if not weights:
+            raise ValueError("is empty; weight at least one horizon.")
+        refused = {
+            key: weight
+            for key, weight in weights.items()
+            if not (math.isfinite(weight) and weight > 0)
+        }
+        if refused:
+            raise ValueError(f"{refused} must be finite and above zero.")
+        return weights
+
+
+class TpeSamplerSettings(BaseModel):
+    """Every TPE setting whose default differs between Optuna versions is required."""
+
+    model_config = _SCHEMA
+
+    name: Literal["tpe"]
+    seed: int = Field(ge=0, le=_MAX_SEED)
+    constant_liar: bool
+    multivariate: bool
+    n_startup_trials: int = Field(ge=0)
+
+
+class RandomSamplerSettings(BaseModel):
+    model_config = _SCHEMA
+
+    name: Literal["random"]
+    seed: int = Field(ge=0, le=_MAX_SEED)
+
+
+class GridSamplerSettings(BaseModel):
+    model_config = _SCHEMA
+
+    name: Literal["grid"]
+    seed: int = Field(ge=0, le=_MAX_SEED)
+    grid: dict[str, list[float | int]]
+
+
+class StudyConfig(BaseModel):
+    """One study config file: everything that defines a study."""
+
+    model_config = _SCHEMA
+
+    inputs: StudyInputs
+    model: StudyModel
+    search_space: dict[
+        str, Annotated[FloatRange | IntRange, Field(discriminator="type")]
+    ]
+    validation_periods: EvaluationPeriods
+    test_periods: EvaluationPeriods | None = None
+    objective: Objective
+    reference_metrics: list[str] = ["wrmae_pooled", "signed_bias_pooled"]
+    sampler: Annotated[
+        TpeSamplerSettings | RandomSamplerSettings | GridSamplerSettings,
+        Field(discriminator="name"),
+    ]
+    pruner: Literal["wilcoxon", "median", "none"] = "wilcoxon"
+    n_trials: int = Field(default=100, gt=0)
+    fold_artifacts: Literal["none", "last", "last_per_month", "all"] | list[date] = (
+        "last_per_month"
+    )
+
+    @property
+    def needs_benchmark(self) -> bool:
+        """Whether a relative objective or reference metric needs a benchmark."""
+        return any(
+            name in RELATIVE_METRIC_FNS
+            for name in (self.objective.metric, *self.reference_metrics)
+        )
+
+    @field_validator("reference_metrics")
+    @classmethod
+    def _are_registry_metrics_named_once(cls, names: list[str]) -> list[str]:
+        unknown = [name for name in names if name not in METRIC_NAMES]
+        if unknown:
+            raise ValueError(f"{unknown} are not among {list(METRIC_NAMES)}.")
+        if len(set(names)) != len(names):
+            raise ValueError(f"{names} repeats a metric; name each once.")
+        return names
+
+    @field_validator("fold_artifacts")
+    @classmethod
+    def _explicit_dates_are_increasing(
+        cls, selection: str | list[date]
+    ) -> str | list[date]:
+        if isinstance(selection, list):
+            if not selection:
+                raise ValueError("is an empty list; name a date, or write none.")
+            if any(
+                later <= earlier for earlier, later in itertools.pairwise(selection)
+            ):
+                days = [day.isoformat() for day in selection]
+                raise ValueError(f"{days} is not strictly increasing.")
+        return selection
+
+    @model_validator(mode="after")
+    def _each_name_in_one_place(self) -> "StudyConfig":
+        places = {
+            "model.features": set(self.model.features.arguments),
+            "model.fixed_hyperparameters": set(self.model.fixed_hyperparameters),
+            "search_space": set(self.search_space),
+        }
+        for (first, first_names), (second, second_names) in itertools.combinations(
+            places.items(), 2
+        ):
+            shared = sorted(first_names & second_names)
+            if shared:
+                raise ValueError(
+                    f"{first} and {second} both name {shared}; name each once."
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _unsearchable_names_are_not_searched(self) -> "StudyConfig":
+        for name, reason in _UNSEARCHABLE.items():
+            if name in self.search_space:
+                raise ValueError(f"search_space.{name} is searched; {reason}.")
+        return self
+
+    @model_validator(mode="after")
+    def _additional_exog_features_have_their_input(self) -> "StudyConfig":
+        needed = sorted(
+            set(self.model.features.exog_features)
+            & set(ADDITIONAL_EXOG_REQUIRED_COLUMNS)
+        )
+        if needed and self.inputs.additional_exog is None:
+            raise ValueError(
+                f"model.features.exog_features names {needed}, from the additional "
+                "exogenous file, and inputs.additional_exog is not set."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _windows_are_listed_ordered_and_aligned(self) -> "StudyConfig":
+        validation = _listed_months("validation_periods", self.validation_periods)
+        if self.test_periods is None:
+            return self
+        test = _listed_months("test_periods", self.test_periods)
+        horizon = self.validation_periods.forecast_horizon_months
+        if self.test_periods.forecast_horizon_months != horizon:
+            raise ValueError(
+                f"test_periods.forecast_horizon_months is "
+                f"{self.test_periods.forecast_horizon_months}, and validation's is "
+                f"{horizon}; one objective scores one set of horizons."
+            )
+        if test[0] <= validation[-1]:
+            raise ValueError(
+                f"test_periods.start_months begins at {test[0]}, not after "
+                f"validation's last start month, {validation[-1]}."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _horizon_weights_name_scored_horizons(self) -> "StudyConfig":
+        horizons = self.validation_periods.forecast_horizon_months
+        allowed = {f"horizon_{h}" for h in range(1, horizons + 1)}
+        unknown = sorted(set(self.objective.horizon_weights) - allowed)
+        if unknown:
+            raise ValueError(
+                f"objective.horizon_weights names {unknown}; the windows score "
+                f"{sorted(allowed)}."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _reference_metrics_leave_out_the_objective(self) -> "StudyConfig":
+        """Evaluate refuses a metric named twice, so the overlap is refused at load."""
+        metric = self.objective.metric
+        if metric not in self.reference_metrics:
+            return self
+        if "reference_metrics" in self.model_fields_set:
+            raise ValueError(
+                f"reference_metrics names objective.metric {metric!r}, which is "
+                "scored already; remove it from reference_metrics."
+            )
+        raise ValueError(
+            f"objective.metric {metric!r} is among the default reference_metrics "
+            f"{self.reference_metrics}; list reference_metrics without it."
+        )
+
+    @model_validator(mode="after")
+    def _grid_matches_the_search_space(self) -> "StudyConfig":
+        """Optuna only warns on an out-of-range grid value, and runs it."""
+        if not isinstance(self.sampler, GridSamplerSettings):
+            return self
+        grid = self.sampler.grid
+        if set(grid) != set(self.search_space):
+            raise ValueError(
+                f"sampler.grid names {sorted(grid)} and search_space names "
+                f"{sorted(self.search_space)}; they must match."
+            )
+        for name, values in grid.items():
+            space = self.search_space[name]
+            if not values:
+                raise ValueError(f"sampler.grid.{name} is empty.")
+            if len(set(values)) != len(values):
+                raise ValueError(f"sampler.grid.{name} {values} repeats a value.")
+            if isinstance(space, IntRange) and any(
+                isinstance(value, float) for value in values
+            ):
+                raise ValueError(
+                    f"sampler.grid.{name} {values} holds a float, and "
+                    f"search_space.{name} is an int range."
+                )
+            outside = [
+                value for value in values if not space.low <= value <= space.high
+            ]
+            if outside:
+                raise ValueError(
+                    f"sampler.grid.{name} holds {outside}, outside "
+                    f"search_space.{name}'s [{space.low}, {space.high}]."
+                )
+        return self
+
+
+def _is_numeric_text(value: Any) -> bool:
+    """Text Python reads as a number, ``inf`` included, which YAML spells ``.inf``."""
+    if not isinstance(value, str):
+        return False
+    try:
+        float(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _numeric_text_error(path: str, text: str) -> ValueError:
+    """The refusal, then the fix if a number was meant: unquote a quoted number, or
+    respell text YAML's float rule left as text."""
+    refusal = (
+        f"{path} is the text {text!r}, which looks like a number, and numeric-looking "
+        "text is refused anywhere in the file."
+    )
+    if not isinstance(yaml.safe_load(text), str):
+        return ValueError(f"{refusal} If a number was meant, drop the quotes.")
+    number = float(text)
+    # An integer's float spelling would fail an int field.
+    spelling = (
+        str(int(number))
+        if number.is_integer()
+        else SafeRepresenter().represent_float(number).value
+    )
+    return ValueError(
+        f"{refusal} If a number was meant, write {spelling}, since YAML reads a float "
+        "only with a dot and a signed exponent."
+    )
+
+
+def _refuse_numeric_text(value: Any, path: str) -> None:
+    """Refuse numeric text anywhere in the parsed file, ``Any`` fields included."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _refuse_numeric_text(item, f"{path}.{key}" if path else str(key))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _refuse_numeric_text(item, f"{path}[{index}]")
+    elif _is_numeric_text(value):
+        raise _numeric_text_error(path, value)
+
+
+def _require_a_home(field: str, dotted_path: str) -> None:
+    """Refuse a callable whose module is outside every home, compared as text so a
+    refused module never runs."""
+    module = dotted_path.split(".")[:-1]
+    if not any(
+        module[: len(home.split("."))] == home.split(".") for home in CALLABLE_HOMES
+    ):
+        raise ValueError(
+            f"{field} {dotted_path!r} is outside {list(CALLABLE_HOMES)}, the homes of "
+            "callables on the pipeline contract in src/fcstnyctaxi/models/__init__.py."
+        )
+
+
+def _resolve(field: str, dotted_path: str) -> Any:
+    """Import a callable; ``_require_a_home`` has refused a path without a dot."""
+    try:
+        resolved = dynamic_import(dotted_path)
+    except (ModuleNotFoundError, AttributeError) as error:
+        raise ValueError(f"{field} {dotted_path!r} does not resolve: {error}") from None
+    if not callable(resolved):
+        raise ValueError(
+            f"{field} {dotted_path!r} is not callable: it is a "
+            f"{type(resolved).__name__}. Name a function on the pipeline contract."
+        )
+    return resolved
+
+
+def _takes_var_keyword(parameters: Mapping[str, inspect.Parameter]) -> bool:
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+
+
+def _check_the_hyperparameters_reach(
+    config: StudyConfig,
+    field: str,
+    dotted_path: str,
+    parameters: Mapping[str, inspect.Parameter],
+) -> None:
+    """Each hyperparameter must be a named parameter unless the callable takes
+    ``**kwargs``, and each required parameter must be supplied."""
+    places = {
+        "model.features": config.model.features.arguments,
+        "model.fixed_hyperparameters": config.model.fixed_hyperparameters,
+        "search_space": config.search_space,
+    }
+    keywords = {name: p for name, p in parameters.items() if p.kind in _KEYWORD_KINDS}
+    named = set(keywords) - _DATA_PARAMETERS
+    if not _takes_var_keyword(parameters):
+        for place, names in places.items():
+            unknown = sorted(set(names) - named)
+            if unknown:
+                raise ValueError(
+                    f"{place} names {unknown}, which {field} {dotted_path!r} does not "
+                    f"take; it takes {sorted(named)}."
+                )
+    required = {
+        name for name in named if keywords[name].default is inspect.Parameter.empty
+    }
+    missing = sorted(required.difference(*places.values()))
+    if missing:
+        raise ValueError(
+            f"{field} {dotted_path!r} requires {missing}, which the study does not "
+            "supply; set them in model.fixed_hyperparameters."
+        )
+
+
+def _check_the_endpoint(
+    config: StudyConfig, field: str, dotted_path: str, endpoint: Any
+) -> None:
+    """The endpoint must be strict and take the hyperparameters, and a thread count
+    must resolve to the integer 1."""
+    parameters = inspect.signature(endpoint).parameters
+    if _takes_var_keyword(parameters):
+        raise ValueError(
+            f"{field} {dotted_path!r} takes **kwargs, which would swallow a misspelled "
+            "hyperparameter: declare the fit callable, or make the callable strict."
+        )
+    _check_the_hyperparameters_reach(config, field, dotted_path, parameters)
+    if "n_jobs" in parameters:
+        # _each_name_in_one_place keeps the two disjoint, so neither overrides.
+        settings = {
+            **config.model.features.arguments,
+            **config.model.fixed_hyperparameters,
+        }
+        n_jobs = settings.get("n_jobs", parameters["n_jobs"].default)
+        # type(...) is int: True and 1.0 both equal 1.
+        if not (type(n_jobs) is int and n_jobs == 1):
+            raise ValueError(
+                f"{field} {dotted_path!r} would run n_jobs={n_jobs!r}; set "
+                "model.fixed_hyperparameters.n_jobs to 1, since more threads make a "
+                "fit irreproducible."
+            )
+
+
+def _check_callables(config: StudyConfig) -> None:
+    """Every home before any import, then the endpoint: the fit when one is declared.
+    A declared fit's wrapper is checked too, since tsbricks hands it the
+    hyperparameters first."""
+    declared = {
+        "model.fit_predict_callable": config.model.fit_predict_callable,
+        "model.fit_callable": config.model.fit_callable,
+        "model.save_callable": config.model.save_callable,
+    }
+    declared = {field: path for field, path in declared.items() if path is not None}
+    for field, path in declared.items():
+        _require_a_home(field, path)
+    resolved = {field: _resolve(field, path) for field, path in declared.items()}
+    endpoint = (
+        "model.fit_callable"
+        if config.model.fit_callable is not None
+        else "model.fit_predict_callable"
+    )
+    _check_the_endpoint(config, endpoint, declared[endpoint], resolved[endpoint])
+    if config.model.fit_callable is not None:
+        wrapper = "model.fit_predict_callable"
+        _check_the_hyperparameters_reach(
+            config,
+            wrapper,
+            declared[wrapper],
+            inspect.signature(resolved[wrapper]).parameters,
+        )
+
+
+def load_study_config(path: Path) -> StudyConfig:
+    """Load and validate a study config file, strictly, and check the code it names.
+
+    Args:
+        path: The study config file.
+
+    Raises:
+        ValueError: If the file repeats a key, is empty or is not a mapping; if a
+            value is text that parses as a number; or if a callable is outside
+            ``CALLABLE_HOMES``, does not resolve, or does not take the study's
+            hyperparameters.
+        ValidationError: If the file does not satisfy ``StudyConfig``.
+
+    Returns:
+        StudyConfig: The validated study.
+    """
+    # Train's loader: yaml.safe_load keeps the last of a repeated key, silently.
+    data = _load_config_file(path)
+    _refuse_numeric_text(data, "")
+    config = StudyConfig.model_validate(data, strict=True)
+    _check_callables(config)
+    return config

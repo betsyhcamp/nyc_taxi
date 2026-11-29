@@ -1,20 +1,21 @@
 # Experimental models
 
-Callables used only for notebook experimentation. The rule that puts one here rather
-than in `src/fcstnyctaxi/models/`, stated once and only here: **the rule is about
-callables, not models.** A model's pipeline callable lives in `fcstnyctaxi/models/`
-and ships in the image; callables serving development work live here. A model still
-moves when it enters `model_roles`, and lightgbm holding one callable of each kind is
-the normal case for a model under active development, not an exception.
+Callables for models that are not deployed. Top-level modules serve the notebooks
+under the development contract; `pipeline/` serves studies under the pipeline
+contract in `src/fcstnyctaxi/models/__init__.py`. The rule that puts a callable here
+rather than in `src/fcstnyctaxi/models/`, stated once and only here: **the rule is
+about callables, not models.** A deployed model's pipeline callable lives in
+`fcstnyctaxi/models/` and ships in the image. A model used by both notebooks and
+studies needs one callable of each kind, as LightGBM has.
 
 ## The two callable contracts
 
 A callable cannot tell the two frames apart, so one module cannot serve both.
 
-| contract                        | `future_x_df` is                                     | who selects columns                           |
-| ------------------------------- | ---------------------------------------------------- | --------------------------------------------- |
-| development, here               | the raw `ds`-keyed fiscal calendar                   | the callable, from its own constant           |
-| pipeline, `fcstnyctaxi/models/` | a frame keyed `["unique_id", "ds"]`, already trimmed | the impl, from `model_settings.exog_features` |
+| contract    | home                                        | `future_x_df` is                                     | who selects columns                           |
+| ----------- | ------------------------------------------- | ---------------------------------------------------- | --------------------------------------------- |
+| development | top-level modules here                      | the raw `ds`-keyed fiscal calendar                   | the callable, from its own constant           |
+| pipeline    | `fcstnyctaxi/models/`, and `pipeline/` here | a frame keyed `["unique_id", "ds"]`, already trimmed | the impl, from `model_settings.exog_features` |
 
 tsbricks permits the split: `invoke_model` passes two positional arguments and the
 keyword `future_x_df`, and never inspects the frame. That keyword is the one thing
@@ -33,7 +34,14 @@ checks later runs against. What they are not is *deployed*: they are absent from
 `model_roles`, so no Training component ever resolves them, and the Train image
 does not carry their dependencies.
 
-A model leaves this directory by being chosen, not by being finished.
+A model leaves this directory by being chosen, not by being finished. A `pipeline/`
+model moves to `src/fcstnyctaxi/models/` unchanged, since both homes share one
+contract, and registers through Train's usual path: its config, a `model_settings`
+entry, the image probe's import, and its libraries in the `train` group.
+
+No per-model tests are required while a model lives in `pipeline/`. The study
+harness will run it at every study start; its model tests are written when it moves
+to `src/`.
 
 ## Why the repo root
 
