@@ -80,7 +80,8 @@ month. `n_start_months` and `start_month_step` are required and ignored, as in T
 signed exponent: write `1.0e-8`. Numbers and booleans load strictly, and any text that
 parses as a number is refused with its fix, a quoted number included. In
 `fixed_hyperparameters` it would otherwise reach the model as text, and XGBoost fits
-`learning_rate='0.5'` without complaint.
+`learning_rate='0.5'` without complaint. So text that looks like a number cannot be
+written anywhere, names and paths included.
 
 ## The resolved study and its hash
 

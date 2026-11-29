@@ -445,11 +445,14 @@ def _is_numeric_text(value: Any) -> bool:
 
 
 def _numeric_text_error(path: str, text: str) -> ValueError:
-    """Unquote a quoted number; respell one YAML's float rule left as text."""
+    """The refusal, then the fix if a number was meant: unquote a quoted number, or
+    respell text YAML's float rule left as text."""
+    refusal = (
+        f"{path} is the text {text!r}, which looks like a number, and numeric-looking "
+        "text is refused anywhere in the file."
+    )
     if not isinstance(yaml.safe_load(text), str):
-        return ValueError(
-            f"{path} is the text {text!r}, a number once unquoted: drop the quotes."
-        )
+        return ValueError(f"{refusal} If a number was meant, drop the quotes.")
     number = float(text)
     # An integer's float spelling would fail an int field.
     spelling = (
@@ -458,7 +461,7 @@ def _numeric_text_error(path: str, text: str) -> ValueError:
         else SafeRepresenter().represent_float(number).value
     )
     return ValueError(
-        f"{path} is the text {text!r}: write {spelling}, since YAML reads a float "
+        f"{refusal} If a number was meant, write {spelling}, since YAML reads a float "
         "only with a dot and a signed exponent."
     )
 

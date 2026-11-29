@@ -376,8 +376,9 @@ def test_text_yaml_reads_as_no_float_is_refused_with_yamls_rule(
     with pytest.raises(ValueError, match=re.escape(f"{path} is the text")) as error:
         load_variant(edits)
 
-    assert f"write {spelling}, since YAML reads a float only with a dot" in str(
-        error.value
+    assert (
+        f"If a number was meant, write {spelling}, since YAML reads a float only "
+        "with a dot" in str(error.value)
     )
 
 
@@ -403,6 +404,19 @@ def test_a_quoted_number_is_refused_with_drop_the_quotes(
         ValueError, match=re.escape(f"{path} is the text") + ".*drop the quotes"
     ):
         load_variant(edits)
+
+
+def test_numeric_looking_text_is_refused_with_unquoting_offered_only_if_meant(
+    load_variant: LoadVariant,
+) -> None:
+    """A name may be meant as text, so dropping its quotes is advice, not an order."""
+    with pytest.raises(ValueError) as error:
+        load_variant({"model.name": "123"})
+
+    message = str(error.value)
+    assert "model.name is the text '123'" in message
+    assert "numeric-looking text is refused anywhere in the file" in message
+    assert message.endswith("If a number was meant, drop the quotes.")
 
 
 @pytest.mark.parametrize(
