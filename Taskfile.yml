@@ -50,15 +50,17 @@ tasks:
     cmds:
       - git ls-files '*.md' | xargs uv run mdformat --wrap keep --check
 
+  # A list of what to format, not of what to skip: a find over the repo also reached
+  # tool records, caches and a second virtualenv.
   md-format-all:
-    desc: Format all Markdown files (tracked and untracked)
+    desc: Format tracked Markdown files and the untracked notes/
     cmds:
-      - find . -name '*.md' -not -path './.venv/*' -not -path './.git/*' -not -path './node_modules/*' -not -path './docs/_build/*' | xargs uv run mdformat --wrap keep
+      - "{ git ls-files '*.md'; find notes -name '*.md'; } | xargs uv run mdformat --wrap keep"
 
   md-check-all:
-    desc: Check all Markdown formatting (tracked and untracked)
+    desc: Check tracked Markdown files and the untracked notes/
     cmds:
-      - find . -name '*.md' -not -path './.venv/*' -not -path './.git/*' -not -path './node_modules/*' -not -path './docs/_build/*' | xargs uv run mdformat --wrap keep --check
+      - "{ git ls-files '*.md'; find notes -name '*.md'; } | xargs uv run mdformat --wrap keep --check"
 
   test:
     desc: Run tests
