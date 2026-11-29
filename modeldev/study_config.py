@@ -60,6 +60,8 @@ _UNSEARCHABLE = {
     ),
 }
 _JSON_SCALARS = (str, int, float, bool, type(None))
+# Optuna 4.6.0 refuses a sampler seed outside 0 to 2**32 - 1.
+_MAX_SEED = 2**32 - 1
 
 
 def _require_json_shapes(value: Any, path: str) -> None:
@@ -165,8 +167,8 @@ class FloatRange(BaseModel):
     model_config = _SCHEMA
 
     type: Literal["float"]
-    low: float
-    high: float
+    low: float = Field(allow_inf_nan=False)
+    high: float = Field(allow_inf_nan=False)
     log: bool = False
 
     @model_validator(mode="after")
@@ -233,24 +235,24 @@ class TpeSamplerSettings(BaseModel):
     model_config = _SCHEMA
 
     name: Literal["tpe"]
-    seed: int
+    seed: int = Field(ge=0, le=_MAX_SEED)
     constant_liar: bool
     multivariate: bool
-    n_startup_trials: int
+    n_startup_trials: int = Field(ge=0)
 
 
 class RandomSamplerSettings(BaseModel):
     model_config = _SCHEMA
 
     name: Literal["random"]
-    seed: int
+    seed: int = Field(ge=0, le=_MAX_SEED)
 
 
 class GridSamplerSettings(BaseModel):
     model_config = _SCHEMA
 
     name: Literal["grid"]
-    seed: int
+    seed: int = Field(ge=0, le=_MAX_SEED)
     grid: dict[str, list[float | int]]
 
 

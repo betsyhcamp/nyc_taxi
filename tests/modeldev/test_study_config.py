@@ -104,6 +104,26 @@ _SCHEMA_FAULTS = [
         {"search_space.depth.high": 8.5}, "search_space.depth", id="int_bound_a_float"
     ),
     pytest.param(
+        {"search_space.alpha.high": float("inf")},
+        "search_space.alpha",
+        id="infinite_high",
+    ),
+    pytest.param(
+        {"search_space.alpha.log": False, "search_space.alpha.low": float("-inf")},
+        "search_space.alpha",
+        id="infinite_low",
+    ),
+    pytest.param(
+        {"search_space.depth.high": 1},
+        "search_space.depth",
+        id="int_low_not_below_high",
+    ),
+    pytest.param(
+        {"search_space.depth.log": True, "search_space.depth.low": 0},
+        "search_space.depth",
+        id="int_log_with_zero_low",
+    ),
+    pytest.param(
         {"validation_periods.start_months": None},
         "validation_periods.start_months",
         id="validation_months_not_listed",
@@ -179,6 +199,23 @@ _SCHEMA_FAULTS = [
     pytest.param({"sampler": _grid(depth=[])}, "sampler.grid.depth", id="grid_empty"),
     pytest.param(
         {"sampler": _grid(depth=[2, 2])}, "sampler.grid.depth", id="grid_repeated"
+    ),
+    pytest.param({"sampler.seed": -1}, "sampler.tpe.seed", id="negative_seed"),
+    pytest.param({"sampler.seed": 2**32}, "sampler.tpe.seed", id="seed_too_large"),
+    pytest.param(
+        {"sampler": {"name": "random", "seed": -1}},
+        "sampler.random.seed",
+        id="negative_random_seed",
+    ),
+    pytest.param(
+        {"sampler": _grid() | {"seed": -1}},
+        "sampler.grid.seed",
+        id="negative_grid_seed",
+    ),
+    pytest.param(
+        {"sampler.n_startup_trials": -1},
+        "sampler.tpe.n_startup_trials",
+        id="negative_startup_trials",
     ),
     pytest.param({"n_trials": 0}, "n_trials", id="no_trials"),
     pytest.param({"fold_artifacts": []}, "fold_artifacts", id="fold_artifacts_empty"),
