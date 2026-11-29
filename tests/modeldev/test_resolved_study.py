@@ -94,14 +94,50 @@ def test_the_hash_ignores_key_order_in_a_train_layer(
     assert resolve_study(config, config_dir).config_hash == before
 
 
+@pytest.mark.parametrize(
+    ("edits", "path"),
+    [
+        ({"pruner": "median"}, "study.pruner"),
+        (
+            {"model.fixed_hyperparameters.freq": "W-MON"},
+            "study.model.fixed_hyperparameters.freq",
+        ),
+        ({"model.features.lags": [1, 26]}, "study.model.features.lags"),
+    ],
+    ids=["pruner", "fixed_hyperparameter", "feature_argument"],
+)
 def test_the_hash_changes_with_a_study_field(
-    load_variant: LoadVariant, config_dir: Path
+    load_variant: LoadVariant, config_dir: Path, edits: dict[str, Any], path: str
 ) -> None:
-    """Any edit to what a study runs refuses its resume."""
-    assert (
-        resolve_study(load_variant({"pruner": "median"}), config_dir).config_hash
-        != resolve_study(load_variant({}), config_dir).config_hash
-    )
+    """Any edit to what a study runs refuses its resume, naming what changed."""
+    stored = resolve_study(load_variant({}), config_dir)
+    current = resolve_study(load_variant(edits), config_dir)
+
+    assert current.config_hash != stored.config_hash
+    assert differing_keys(stored.content, current.content) == [path]
+
+
+@pytest.mark.parametrize(
+    ("dotted", "edits"),
+    [
+        ("model.features.lags", {}),
+        (
+            "model.fixed_hyperparameters.alpha",
+            {"search_space": {"depth": {"type": "int", "low": 1, "high": 8}}},
+        ),
+    ],
+    ids=["feature_argument", "fixed_hyperparameter"],
+)
+def test_the_hash_tells_infinity_from_null(
+    load_variant: LoadVariant, config_dir: Path, dotted: str, edits: dict[str, Any]
+) -> None:
+    """JSON dumps both as null by default, which would let one resume as the other."""
+    hashes = {
+        resolve_study(load_variant(edits | {dotted: value}), config_dir).config_hash
+        for value in (float("inf"), None)
+    }
+
+    assert len(hashes) == 2
 
 
 @pytest.mark.parametrize(
@@ -128,7 +164,7 @@ def test_the_hash_changes_with_each_train_layer(
 def test_horizon_weights_are_normalized(
     load_variant: LoadVariant, config_dir: Path
 ) -> None:
-    """Weights 2 and 1 mean the same study as 4 and 2."""
+    """The weights the objective uses sum to 1, whatever scale the file writes."""
     config = load_variant(
         {"objective.horizon_weights": {"horizon_1": 2.0, "horizon_2": 1.0}}
     )

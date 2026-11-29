@@ -187,6 +187,21 @@ _SCHEMA_FAULTS = [
         "fold_artifacts",
         id="fold_artifacts_not_increasing",
     ),
+    pytest.param(
+        {"model.features.lags": [date(2025, 1, 1)]},
+        "model.features",
+        id="feature_argument_a_date",
+    ),
+    pytest.param(
+        {"model.features.lags": {1: [1]}},
+        "model.features",
+        id="feature_argument_with_an_integer_key",
+    ),
+    pytest.param(
+        {"model.fixed_hyperparameters.alpha_start": date(2025, 1, 1)},
+        "model.fixed_hyperparameters",
+        id="fixed_hyperparameter_a_date",
+    ),
 ]
 
 

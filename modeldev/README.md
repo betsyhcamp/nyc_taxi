@@ -92,5 +92,9 @@ content as key-sorted JSON, ignores comments, number spelling and key order. It 
 out `n_trials`, so a study can be extended, and code and library versions, which each
 trial will record. When a resume is refused, `differing_keys` names what changed.
 
+Values in `features` and `fixed_hyperparameters` are limited to text, numbers,
+booleans, null, lists and mappings with text keys, so the hash tells every value
+apart; infinities and NaN are recorded as `Infinity` and `NaN`.
+
 A schema change that adds a defaulted field changes every hash, so a study in progress
 refuses to resume after that upgrade: finish it first, or start a new study.

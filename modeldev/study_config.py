@@ -31,8 +31,12 @@ CALLABLE_HOMES: tuple[str, ...] = ("fcstnyctaxi.models", "experimental_models.pi
 a check can read, since nothing in a callable reveals its contract."""
 
 # Strict here as well as at load, for direct construction; only the strict load call
-# reaches the nested EvaluationPeriods, a lax Train class.
-_SCHEMA = ConfigDict(frozen=True, extra="forbid", strict=True)
+# reaches the nested EvaluationPeriods, a lax Train class. ser_json_inf_nan keeps the
+# hash telling infinity and NaN in an Any field from null; by default all dump as null.
+# Pydantic reads it from the model dumped, StudyConfig, for every nested model.
+_SCHEMA = ConfigDict(
+    frozen=True, extra="forbid", strict=True, ser_json_inf_nan="constants"
+)
 _URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 _GCS_URI = re.compile(r"^gs://[^/]+/.+")
 # What tsbricks and the wrapper pass a callable; never a hyperparameter.
@@ -55,6 +59,28 @@ _UNSEARCHABLE = {
         "it is a list, which a numeric range cannot produce; set it in model.features"
     ),
 }
+_JSON_SCALARS = (str, int, float, bool, type(None))
+
+
+def _require_json_shapes(value: Any, path: str) -> None:
+    """Refuse what the hash's JSON would not tell apart from another value, such as a
+    date, a set or a mapping with non-text keys."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError(
+                    f"{path or 'A mapping'} has the {type(key).__name__} key {key!r}; "
+                    "keys must be text."
+                )
+            _require_json_shapes(item, f"{path}.{key}" if path else key)
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _require_json_shapes(item, f"{path}[{index}]")
+    elif not isinstance(value, _JSON_SCALARS):
+        raise ValueError(
+            f"{path} is a {type(value).__name__}; a value here must be text, a number, "
+            "a boolean, null, a list or a mapping with text keys."
+        )
 
 
 class StudyInputs(BaseModel):
@@ -96,6 +122,11 @@ class StudyFeatures(BaseModel):
             raise ValueError(str(error.errors()[0]["ctx"]["error"])) from None
         return features
 
+    @model_validator(mode="after")
+    def _arguments_have_json_shapes(self) -> "StudyFeatures":
+        _require_json_shapes(self.arguments, "")
+        return self
+
     @property
     def arguments(self) -> dict[str, Any]:
         """The feature-engineering arguments, such as ``lags``."""
@@ -111,6 +142,12 @@ class StudyModel(BaseModel):
     save_callable: str | None = None
     features: StudyFeatures
     fixed_hyperparameters: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("fixed_hyperparameters")
+    @classmethod
+    def _values_have_json_shapes(cls, fixed: dict[str, Any]) -> dict[str, Any]:
+        _require_json_shapes(fixed, "")
+        return fixed
 
 
 def _require_a_range(low: float, high: float, log: bool) -> None:
