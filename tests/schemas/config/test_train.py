@@ -3,8 +3,10 @@ from pydantic import ValidationError
 
 from fcstnyctaxi.schemas.config.train import (
     ModelSettings,
+    Tiering,
     TrainInfraConfig,
     TrainModelingConfig,
+    Weighting,
 )
 from fcstnyctaxi.schemas.run_outputs import CALENDAR_ALLOWED_COLUMNS, JOIN_KEYS
 
@@ -197,6 +199,17 @@ def test_num_tiers_is_not_a_field(valid_modeling_dict: dict) -> None:
 
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         TrainModelingConfig(**valid_modeling_dict)
+
+
+@pytest.mark.parametrize(
+    ("schema", "block"), [(Tiering, "tiering"), (Weighting, "weighting")]
+)
+def test_a_zero_trailing_window_raises(
+    valid_modeling_dict: dict, schema: type[Tiering | Weighting], block: str
+) -> None:
+    """A zero lookback reads no weeks: every series the lowest tier or a zero weight."""
+    with pytest.raises(ValidationError, match="trailing_weeks"):
+        schema.model_validate({**valid_modeling_dict[block], "trailing_weeks": 0})
 
 
 def test_model_role_name_with_illegal_characters_raises(

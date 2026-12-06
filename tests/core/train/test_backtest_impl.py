@@ -42,7 +42,7 @@ from fcstnyctaxi.lib.period_utils import (
 )
 from fcstnyctaxi.lib.storage_layout import composed_config_filename
 from fcstnyctaxi.lib.utils import get_project_root_dir
-from fcstnyctaxi.schemas.config.train import TrainModelingConfig
+from fcstnyctaxi.schemas.config.train import Tiering, TrainModelingConfig, Weighting
 from fcstnyctaxi.schemas.run_identity import (
     TRAIN_IDENTITY_RECORD_FIELDS,
     TrainRunIdentity,
@@ -218,7 +218,8 @@ def test_the_fold_loop_produces_one_origin_per_configured_origin(
     """The fixture's own check: without it a broken fixture reads as a broken check."""
     outputs = compute_backtest_outputs(
         cfg=_cfg(_TWO_ORIGINS),
-        modeling=modeling,
+        tiering=modeling.tiering,
+        weighting=modeling.weighting,
         ts_df=ts_df,
         calendar_df=calendar_df,
         additional_exog_df=exog_file_df,
@@ -244,7 +245,8 @@ def test_only_the_configured_columns_reach_the_model(
 
     compute_backtest_outputs(
         cfg=_cfg([(7, 2)]),
-        modeling=modeling,
+        tiering=modeling.tiering,
+        weighting=modeling.weighting,
         ts_df=ts_df,
         calendar_df=calendar_df,
         additional_exog_df=exog_file_df,
@@ -263,7 +265,8 @@ def test_a_model_with_no_features_is_handed_no_frame(
     """MLForecast raises on a frame holding only the keys, so none is sent."""
     compute_backtest_outputs(
         cfg=_cfg(_TWO_ORIGINS),
-        modeling=modeling,
+        tiering=modeling.tiering,
+        weighting=modeling.weighting,
         ts_df=ts_df,
         calendar_df=calendar_df,
         additional_exog_df=exog_file_df,
@@ -271,6 +274,102 @@ def test_a_model_with_no_features_is_handed_no_frame(
     )
 
     assert _exog_columns_seen == [None] * len(_TWO_ORIGINS)
+
+
+# ================================================
+# compute_backtest_outputs: its own tier and weight settings
+#
+# Each value the fold loop reads defaults, in its function, to the shipped one, so the
+# shipped config cannot tell a passed value from a dropped one. These values differ
+# from the shipped ones and from each other.
+#
+# time_series_a's last two observed values, week indexes 6 and 7 (the origin), are 1,
+# down from 7; time_series_b holds at 2. Over the 2-week tier lookback series a
+# averages 1, below b, so takes the lower label; over all 8 weeks, 5.5. Its 3-week
+# weight is sqrt(7 + 1 + 1).
+# ================================================
+
+_TIERING = Tiering(trailing_weeks=2, tier_labels=["small", "large"])
+_WEIGHTING = Weighting(trailing_weeks=3, dampening="sqrt")
+_EXPECTED_TIER_AND_WEIGHT = ("small", 3.0)
+
+
+def _falling_panel() -> pd.DataFrame:
+    """time_series_a's last two observed values, week indexes 6 and 7 (the origin),
+    are 1, down from 7; time_series_b holds at 2."""
+    levels = {"time_series_a": [7.0] * 6 + [1.0] * 10, "time_series_b": [2.0] * 16}
+    return pd.DataFrame(
+        [
+            {"unique_id": uid, "ds": week, "y": y}
+            for uid, values in levels.items()
+            for week, y in zip(_WEEKS, values, strict=True)
+        ]
+    )
+
+
+def _tier_and_weight_of_a(
+    calendar_df: pd.DataFrame, tiering: Tiering, weighting: Weighting
+) -> tuple[str, float]:
+    """time_series_a's tier and weight at the one origin, off a real output row."""
+    outputs = compute_backtest_outputs(
+        cfg=_cfg([(7, 2)]),
+        tiering=tiering,
+        weighting=weighting,
+        ts_df=_falling_panel(),
+        calendar_df=calendar_df,
+        additional_exog_df=None,
+        exog_features=_NO_EXOG,
+    )
+    rows = outputs.monthly_series
+    row = rows.loc[rows["unique_id"] == "time_series_a"].iloc[0]
+    return str(row["tier"]), float(row["series_weight"])
+
+
+def test_the_backtest_uses_its_own_tier_and_weight_settings(
+    calendar_df: pd.DataFrame,
+) -> None:
+    """Hand-computed: an expectation from assign_tiers would test it against itself."""
+    assert (
+        _tier_and_weight_of_a(calendar_df, _TIERING, _WEIGHTING)
+        == _EXPECTED_TIER_AND_WEIGHT
+    )
+
+
+def test_every_shipped_value_and_the_swapped_lookbacks_change_the_asserted_row(
+    calendar_df: pd.DataFrame,
+) -> None:
+    """The fixture's own check: on a small panel two lookbacks can give equal tiers."""
+    shipped = _shipped_modeling()
+    cases = {
+        "tier lookback": (
+            _TIERING.model_copy(
+                update={"trailing_weeks": shipped.tiering.trailing_weeks}
+            ),
+            _WEIGHTING,
+        ),
+        "tier labels": (
+            _TIERING.model_copy(update={"tier_labels": shipped.tiering.tier_labels}),
+            _WEIGHTING,
+        ),
+        "weight lookback": (
+            _TIERING,
+            _WEIGHTING.model_copy(
+                update={"trailing_weeks": shipped.weighting.trailing_weeks}
+            ),
+        ),
+        "dampening": (
+            _TIERING,
+            _WEIGHTING.model_copy(update={"dampening": shipped.weighting.dampening}),
+        ),
+        "swapped lookbacks": (
+            _TIERING.model_copy(update={"trailing_weeks": _WEIGHTING.trailing_weeks}),
+            _WEIGHTING.model_copy(update={"trailing_weeks": _TIERING.trailing_weeks}),
+        ),
+    }
+
+    for case, (tiering, weighting) in cases.items():
+        result = _tier_and_weight_of_a(calendar_df, tiering, weighting)
+        assert result != _EXPECTED_TIER_AND_WEIGHT, case
 
 
 # ================================================
@@ -288,7 +387,8 @@ def _run_keeping(
     """The two-origin backtest on a fake, keeping the folds named."""
     return compute_backtest_outputs(
         cfg=_cfg(_TWO_ORIGINS, fake),
-        modeling=modeling,
+        tiering=modeling.tiering,
+        weighting=modeling.weighting,
         ts_df=ts_df,
         calendar_df=calendar_df,
         additional_exog_df=None,
@@ -389,6 +489,32 @@ def test_a_fold_selection_that_matches_nothing_raises_before_the_loop(
     assert _fit_calls == []
 
 
+def test_a_selection_naming_one_origin_outside_the_call_raises_before_the_loop(
+    ts_df: pd.DataFrame, calendar_df: pd.DataFrame, modeling: TrainModelingConfig
+) -> None:
+    """A whole-window selection on a narrower call: one match must not hide a miss."""
+    cfg = _cfg(_TWO_ORIGINS[:1])
+    # Self-check: the call runs the selection's first origin, so only one is unknown.
+    call_origins = normalized_origin_horizon_pairs(
+        cfg.cross_validation.origin_horizon_pairs(), cfg.data.freq
+    )
+    assert [origin for origin, _ in call_origins] == _ORIGINS[:1]
+
+    with pytest.raises(ValueError, match="not origins of this call"):
+        compute_backtest_outputs(
+            cfg=cfg,
+            tiering=modeling.tiering,
+            weighting=modeling.weighting,
+            ts_df=ts_df,
+            calendar_df=calendar_df,
+            additional_exog_df=None,
+            exog_features=_NO_EXOG,
+            return_fold_artifacts=frozenset(_ORIGINS),
+        )
+
+    assert _fit_calls == []
+
+
 # ================================================
 # The four assertions
 #
@@ -409,7 +535,8 @@ def test_repeated_forecast_origins_raise_before_the_loop(
     with pytest.raises(ValueError, match="forecast origins repeat"):
         compute_backtest_outputs(
             cfg=_cfg([(7, 2), (7, 3)]),
-            modeling=modeling,
+            tiering=modeling.tiering,
+            weighting=modeling.weighting,
             ts_df=ts_df,
             calendar_df=calendar_df,
             additional_exog_df=exog_file_df,
@@ -441,7 +568,8 @@ def test_a_fold_count_disagreeing_with_the_pairs_raises_before_the_loop(
     with pytest.raises(ValueError, match="origin/horizon"):
         compute_backtest_outputs(
             cfg=_cfg(_TWO_ORIGINS),
-            modeling=modeling,
+            tiering=modeling.tiering,
+            weighting=modeling.weighting,
             ts_df=ts_df,
             calendar_df=calendar_df,
             additional_exog_df=exog_file_df,
@@ -476,7 +604,8 @@ def test_an_unmapped_fold_id_raises_instead_of_nulling_the_origin(
     with pytest.raises(ValueError, match="null forecast_origin_date"):
         compute_backtest_outputs(
             cfg=_cfg(_TWO_ORIGINS),
-            modeling=modeling,
+            tiering=modeling.tiering,
+            weighting=modeling.weighting,
             ts_df=ts_df,
             calendar_df=calendar_df,
             additional_exog_df=exog_file_df,
@@ -505,7 +634,8 @@ def test_duplicate_monthly_series_keys_raise(
     with pytest.raises(ValueError, match="duplicate key row"):
         compute_backtest_outputs(
             cfg=_cfg([(7, 2)]),
-            modeling=modeling,
+            tiering=modeling.tiering,
+            weighting=modeling.weighting,
             ts_df=ts_df,
             calendar_df=calendar_df,
             additional_exog_df=exog_file_df,
@@ -728,15 +858,15 @@ def full_outputs(
     full_cfg: BacktestConfig, full_panel: pd.DataFrame, full_calendar: pd.DataFrame
 ) -> BacktestOutputs:
     """One real backtest, shared by every structural assertion below."""
+    modeling = _shipped_modeling()
     return compute_backtest_outputs(
         cfg=full_cfg,
-        modeling=_shipped_modeling(),
+        tiering=modeling.tiering,
+        weighting=modeling.weighting,
         ts_df=full_panel,
         calendar_df=full_calendar,
         additional_exog_df=_additional_exog_over(full_panel, full_calendar),
-        exog_features=tuple(
-            _shipped_modeling().model_settings[MODEL_NAME].exog_features
-        ),
+        exog_features=tuple(modeling.model_settings[MODEL_NAME].exog_features),
     )
 
 
@@ -1002,18 +1132,20 @@ def test_an_exogenous_path_naming_another_artifact_is_refused_by_frame_name(
         backtest_impl(**staged)
 
 
-def test_the_impl_passes_the_models_own_configured_features(
+def test_the_impl_passes_what_its_modeling_config_declares(
     staged: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A wiring that read no config at all would pass an empty tuple, which the
-    shipped entry for this model also is, so the staged config declares a column."""
+    """Shipped values equal an unwired argument's, so the staged config differs."""
     document = _shipped_modeling().model_dump(by_alias=True, exclude_none=True)
     document["model_settings"][MODEL_NAME]["exog_features"] = ["count_workdays"]
+    document["tiering"] = _TIERING.model_dump()
+    document["weighting"] = _WEIGHTING.model_dump()
     save_config(document, staged["compose_configs_dir"] / "modeling.yaml")
     seen: dict[str, Any] = {}
 
     def _capture(**kwargs: Any) -> BacktestOutputs:
-        seen["exog_features"] = kwargs["exog_features"]
+        for name in ("tiering", "weighting", "exog_features"):
+            seen[name] = kwargs[name]
         return compute_backtest_outputs(**kwargs)
 
     monkeypatch.setattr(
@@ -1021,6 +1153,8 @@ def test_the_impl_passes_the_models_own_configured_features(
     )
     backtest_impl(**staged)
 
+    assert seen["tiering"] == _TIERING
+    assert seen["weighting"] == _WEIGHTING
     assert seen["exog_features"] == ("count_workdays",)
 
 

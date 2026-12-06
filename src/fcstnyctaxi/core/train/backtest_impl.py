@@ -42,7 +42,7 @@ from fcstnyctaxi.lib.period_utils import (
 )
 from fcstnyctaxi.lib.run_identity import require_unfinished_run
 from fcstnyctaxi.lib.storage_layout import composed_config_filename
-from fcstnyctaxi.schemas.config.train import TrainModelingConfig
+from fcstnyctaxi.schemas.config.train import Tiering, TrainModelingConfig, Weighting
 from fcstnyctaxi.schemas.run_identity import TrainRunIdentity
 from fcstnyctaxi.schemas.run_outputs import (
     ADDITIONAL_EXOG_REQUIRED_COLUMNS,
@@ -213,7 +213,8 @@ def _selected_fold_origins(
 def compute_backtest_outputs(
     *,
     cfg: BacktestConfig,
-    modeling: TrainModelingConfig,
+    tiering: Tiering,
+    weighting: Weighting,
     ts_df: pd.DataFrame,
     calendar_df: pd.DataFrame,
     additional_exog_df: pd.DataFrame | None,
@@ -227,14 +228,14 @@ def compute_backtest_outputs(
 
     Args:
         cfg: Composed tsbricks config; its forecast_origins drive the loop.
-        modeling: Only `tiering` and `weighting` are read.
+        tiering: The tier lookback and labels, applied at each fold's origin.
+        weighting: The weight lookback and dampening, applied at each fold's origin.
         ts_df: The trimmed weekly panel.
         calendar_df: The trimmed fiscal calendar, read here as a dimension table.
         additional_exog_df: The trimmed exogenous features file, which drives the
             assembled frame's row set. None for a run with no such file.
-        exog_features: Columns this model consumes, from either contract and from
-            its `model_settings` entry. Empty for a model that takes none, which
-            then receives no frame.
+        exog_features: Columns this model consumes, each from exactly one frame
+            given. Empty for a model that takes none, which then receives no frame.
         return_fold_artifacts: Whose fitted values and model to keep, in memory:
             None keeps none, "all" every fold of this call, a frozenset of
             `pd.Timestamp` origins exactly those folds.
@@ -301,15 +302,15 @@ def compute_backtest_outputs(
             train,
             fold_origin,
             calendar_df,
-            trailing_weeks=modeling.tiering.trailing_weeks,
-            tier_labels=tuple(modeling.tiering.tier_labels),
+            trailing_weeks=tiering.trailing_weeks,
+            tier_labels=tuple(tiering.tier_labels),
         )
         weight_df = compute_series_weights(
             train,
             fold_origin,
             calendar_df,
-            trailing_weeks=modeling.weighting.trailing_weeks,
-            dampening_fn=DAMPENING_FNS[modeling.weighting.dampening],
+            trailing_weeks=weighting.trailing_weeks,
+            dampening_fn=DAMPENING_FNS[weighting.dampening],
         )
 
         fitted_transforms, train_t = fit_transforms(train, cfg.transforms or [])
@@ -566,7 +567,8 @@ def backtest_impl(
 
     outputs = compute_backtest_outputs(
         cfg=cfg,
-        modeling=modeling,
+        tiering=modeling.tiering,
+        weighting=modeling.weighting,
         ts_df=panel_df,
         calendar_df=calendar_df,
         additional_exog_df=additional_exog_df,
