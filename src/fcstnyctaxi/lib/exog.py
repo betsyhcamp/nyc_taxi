@@ -1,7 +1,7 @@
 import pandas as pd
 from pandas.api.types import is_numeric_dtype
 
-from fcstnyctaxi.schemas.run_outputs import ADDITIONAL_EXOG_REQUIRED_COLUMNS, JOIN_KEYS
+from fcstnyctaxi.schemas.run_outputs import JOIN_KEYS
 
 
 def _require_unique_calendar_dates(calendar_df: pd.DataFrame) -> None:
@@ -24,16 +24,32 @@ def _require_comparable_series_ids(
         )
 
 
-def _require_no_file_features(exog_features: tuple[str, ...]) -> None:
-    """With no file, a feature only the file carries would be selected from nothing."""
-    from_file = [
-        name for name in exog_features if name in ADDITIONAL_EXOG_REQUIRED_COLUMNS
-    ]
-    if from_file:
-        raise ValueError(
-            f"exog_features {from_file} come from the additional exogenous file, and "
-            "no additional exogenous file was supplied."
-        )
+def _require_each_feature_in_one_frame(
+    calendar_df: pd.DataFrame,
+    additional_exog_df: pd.DataFrame | None,
+    exog_features: tuple[str, ...],
+) -> None:
+    """Absent, a feature is a bare KeyError; in both frames, the merge renames it."""
+    frames = {"calendar": calendar_df}
+    if additional_exog_df is not None:
+        frames["additional exogenous file"] = additional_exog_df
+    given = ", ".join(frames)
+    for name in exog_features:
+        holders = [
+            frame_name
+            for frame_name, frame in frames.items()
+            if name in frame.columns and name not in JOIN_KEYS
+        ]
+        if not holders:
+            raise ValueError(
+                f"exog_features names {name!r}, a feature column of no frame given "
+                f"({given})."
+            )
+        if len(holders) > 1:
+            raise ValueError(
+                f"exog_features names {name!r}, a column of both frames given "
+                f"({given}), whose merge would rename each copy."
+            )
 
 
 def _require_unique_exog_keys(exog_df: pd.DataFrame) -> None:
@@ -92,19 +108,20 @@ def build_exog_frame(
         calendar_df: The trimmed fiscal calendar, unique on `ds`.
         additional_exog_df: The trimmed exogenous features file, which drives. None
             makes the row set every panel series over every calendar date.
-        exog_features: Columns to carry, from either contract, in declaration order.
+        exog_features: Columns to carry, each from exactly one frame, in declaration
+            order.
 
     Raises:
-        ValueError: On a repeated calendar date, a feature from the file with no
-            file, a panel and a file that key series differently, a duplicate
+        ValueError: On a repeated calendar date, a feature in no frame given or in
+            both, a panel and a file that key series differently, a duplicate
             assembled key, a changed panel row count, or a coverage gap.
 
     Returns:
         pd.DataFrame: Columns `unique_id`, `ds`, then `exog_features`.
     """
     _require_unique_calendar_dates(calendar_df)
+    _require_each_feature_in_one_frame(calendar_df, additional_exog_df, exog_features)
     if additional_exog_df is None:
-        _require_no_file_features(exog_features)
         # Every calendar date, not the panel's own rows: MLForecast forecasts each
         # series from its own last date, so a series that stopped before the origin
         # needs rows past it (measured: "new_data must be of size N" otherwise).

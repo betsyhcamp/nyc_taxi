@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 
 from fcstnyctaxi.lib.exog import build_exog_frame
-from fcstnyctaxi.schemas.run_outputs import ADDITIONAL_EXOG_REQUIRED_COLUMNS
+from fcstnyctaxi.schemas.run_outputs import ADDITIONAL_EXOG_REQUIRED_COLUMNS, JOIN_KEYS
 
 # ================================================
 # build_exog_frame
@@ -246,6 +246,101 @@ def test_a_panel_key_the_file_omits_raises(
 
 
 # ================================================
+# Each named feature is a column of exactly one frame given
+#
+# No name is reserved to the file: a calendar may carry the file's week_sin, as an
+# untrimmed input can.
+# ================================================
+
+
+def _calendar_with_week_sin(calendar_df: pd.DataFrame) -> pd.DataFrame:
+    """The calendar plus week_sin, derived from ds as the file derives it."""
+    angle = 2 * np.pi * calendar_df["ds"].dt.dayofyear / 365.25
+    return calendar_df.assign(week_sin=np.sin(angle))
+
+
+@pytest.mark.parametrize(
+    ("with_file", "given"),
+    [(False, r"\(calendar\)"), (True, r"\(calendar, additional exogenous file\)")],
+    ids=["no_file", "with_file"],
+)
+def test_a_feature_in_no_frame_raises_naming_the_frames_given(
+    rectangular_panel: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    additional_exog_df: pd.DataFrame,
+    with_file: bool,
+    given: str,
+) -> None:
+    """Unchecked, it is a bare KeyError naming no artifact."""
+    file = additional_exog_df if with_file else None
+
+    with pytest.raises(
+        ValueError, match=rf"'absent_feature', .* no frame given {given}"
+    ):
+        build_exog_frame(
+            rectangular_panel, calendar_df, file, exog_features=("absent_feature",)
+        )
+
+
+@pytest.mark.parametrize("key", JOIN_KEYS)
+def test_a_join_key_is_a_feature_column_of_no_frame(
+    rectangular_panel: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    additional_exog_df: pd.DataFrame,
+    key: str,
+) -> None:
+    """The keys join the frames, so neither frame offers one as a feature."""
+    with pytest.raises(ValueError, match=f"'{key}', a feature column of no frame"):
+        build_exog_frame(
+            rectangular_panel, calendar_df, additional_exog_df, exog_features=(key,)
+        )
+
+
+def test_a_feature_in_both_frames_raises(
+    rectangular_panel: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    additional_exog_df: pd.DataFrame,
+) -> None:
+    """The merge renames both copies, so the name would select nothing."""
+    with pytest.raises(ValueError, match="'week_sin', a column of both frames given"):
+        build_exog_frame(
+            rectangular_panel,
+            _calendar_with_week_sin(calendar_df),
+            additional_exog_df,
+            exog_features=("week_sin",),
+        )
+
+
+def test_a_merge_suffixed_name_raises(
+    rectangular_panel: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    additional_exog_df: pd.DataFrame,
+) -> None:
+    """week_sin_x exists only as an accident of the merge, so no frame declares it."""
+    with pytest.raises(ValueError, match="'week_sin_x', a feature column of no"):
+        build_exog_frame(
+            rectangular_panel,
+            _calendar_with_week_sin(calendar_df),
+            additional_exog_df,
+            exog_features=("week_sin_x",),
+        )
+
+
+def test_without_a_file_the_calendar_may_carry_a_name_the_file_carries(
+    rectangular_panel: pd.DataFrame, calendar_df: pd.DataFrame
+) -> None:
+    """The frames given decide where a feature comes from, not a list of names."""
+    exog_df = build_exog_frame(
+        rectangular_panel,
+        _calendar_with_week_sin(calendar_df),
+        None,
+        exog_features=("week_sin",),
+    )
+
+    assert not exog_df["week_sin"].isna().any()
+
+
+# ================================================
 # _require_comparable_series_ids
 #
 # Pandas refuses exactly the numeric-against-text key pairings and merges every
@@ -360,7 +455,7 @@ def test_without_a_file_a_feature_only_the_file_carries_raises(
     rectangular_panel: pd.DataFrame, calendar_df: pd.DataFrame
 ) -> None:
     """Selected from nothing, it would be a KeyError naming no artifact."""
-    with pytest.raises(ValueError, match=r"\['week_sin'\] come from the additional"):
+    with pytest.raises(ValueError, match="'week_sin', a feature column of no frame"):
         build_exog_frame(rectangular_panel, calendar_df, None, exog_features=_FEATURES)
 
 
