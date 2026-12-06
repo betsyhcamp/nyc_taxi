@@ -7,7 +7,13 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from modeldev.study_config import GridSamplerSettings, StudyConfig, _require_a_home
+from fcstnyctaxi.lib.fold_metrics import METRIC_NAMES
+from modeldev.study_config import (
+    OBJECTIVE_METRICS,
+    GridSamplerSettings,
+    StudyConfig,
+    _require_a_home,
+)
 
 LoadVariant = Callable[[dict[str, Any]], StudyConfig]
 
@@ -83,14 +89,24 @@ _SCHEMA_FAULTS = [
         id="lags_searched",
     ),
     pytest.param(
-        {"model.features.exog_features": ["not_a_column"]},
+        {"model.features.exog_features": ["fiscal_month", "unique_id"]},
         "model.features.exog_features",
-        id="exog_outside_trains_rule",
+        id="feature_unique_id",
     ),
     pytest.param(
-        {"inputs.additional_exog": None},
-        "inputs.additional_exog",
-        id="additional_exog_without_its_input",
+        {"model.features.exog_features": ["ds"]},
+        "model.features.exog_features",
+        id="feature_ds",
+    ),
+    pytest.param(
+        {"model.features.exog_features": ["y"]},
+        "model.features.exog_features",
+        id="feature_y",
+    ),
+    pytest.param(
+        {"model.features.exog_features": ["week_sin", "fiscal_month", "week_sin"]},
+        "model.features.exog_features",
+        id="feature_repeated",
     ),
     pytest.param(
         {"search_space.alpha.high": 0.001},
@@ -124,16 +140,6 @@ _SCHEMA_FAULTS = [
         id="int_log_with_zero_low",
     ),
     pytest.param(
-        {"validation_periods.start_months": None},
-        "validation_periods.start_months",
-        id="validation_months_not_listed",
-    ),
-    pytest.param(
-        {"test_periods.start_months": None},
-        "test_periods.start_months",
-        id="test_months_not_listed",
-    ),
-    pytest.param(
         {"validation_periods.start_months": [202502, 202501, 202503]},
         "validation_periods.start_months",
         id="months_not_increasing",
@@ -149,11 +155,27 @@ _SCHEMA_FAULTS = [
         id="different_horizons",
     ),
     pytest.param(
+        {
+            "test_periods.start_months": None,
+            "test_periods.forecast_horizon_months": 1,
+        },
+        "test_periods.forecast_horizon_months",
+        id="different_horizons_one_window_derived",
+    ),
+    pytest.param(
         {"test_periods.start_months": [202503]},
         "test_periods.start_months",
         id="test_not_after_validation",
     ),
     pytest.param({"objective.metric": "mape"}, "objective.metric", id="unknown_metric"),
+    pytest.param(
+        {
+            "objective.metric": "signed_bias_pooled",
+            "reference_metrics": ["wrmae_pooled"],
+        },
+        "objective.metric",
+        id="signed_objective",
+    ),
     pytest.param(
         {"objective.horizon_weights": {}}, "objective.horizon_weights", id="no_weights"
     ),
@@ -171,6 +193,11 @@ _SCHEMA_FAULTS = [
         {"objective.horizon_weights.horizon_2": float("inf")},
         "objective.horizon_weights",
         id="infinite_weight",
+    ),
+    pytest.param(
+        {"objective.horizon_weights": {"horizon_1": 1.0e308, "horizon_2": 1.0e308}},
+        "objective.horizon_weights",
+        id="weight_total_not_finite",
     ),
     pytest.param(
         {"reference_metrics": ["mape"]}, "reference_metrics", id="unknown_reference"
@@ -304,6 +331,60 @@ def test_a_local_path_and_no_test_window_are_accepted(
 
     assert config.inputs.panel == "data/panel.parquet"
     assert config.test_periods is None
+
+
+def test_any_column_an_input_may_carry_is_a_feature(load_variant: LoadVariant) -> None:
+    """Which input holds a name is known only once the inputs are read."""
+    config = load_variant({"model.features.exog_features": ["is_quarter_end"]})
+
+    assert config.model.features.exog_features == ["is_quarter_end"]
+
+
+def test_a_file_feature_loads_without_its_input(load_variant: LoadVariant) -> None:
+    """Preparing the study, not loading it, finds the input each feature comes from."""
+    config = load_variant({"inputs.additional_exog": None})
+
+    assert "week_sin" in config.model.features.exog_features
+
+
+@pytest.mark.parametrize(
+    "windows",
+    [
+        ("validation_periods",),
+        ("test_periods",),
+        ("validation_periods", "test_periods"),
+    ],
+    ids=["validation", "test", "both"],
+)
+def test_a_window_may_derive_its_start_months(
+    load_variant: LoadVariant, windows: tuple[str, ...]
+) -> None:
+    """Derived months are known only from the panel, so no order is checked at load."""
+    config = load_variant({f"{window}.start_months": None for window in windows})
+
+    for window in windows:
+        assert getattr(config, window).start_months is None
+
+
+@pytest.mark.parametrize("metric", OBJECTIVE_METRICS)
+def test_each_objective_metric_is_a_registry_metric_a_study_may_minimize(
+    load_variant: LoadVariant, metric: str
+) -> None:
+    """An allowlisted name the registry lacks would load, then fail at scoring."""
+    config = load_variant({"objective.metric": metric, "reference_metrics": []})
+
+    assert metric in METRIC_NAMES
+    assert config.objective.metric == metric
+
+
+def test_the_signed_metrics_remain_reference_metrics(load_variant: LoadVariant) -> None:
+    """A signed bias is worth reading beside the objective, though never minimized."""
+    signed = [name for name in METRIC_NAMES if name not in OBJECTIVE_METRICS]
+
+    config = load_variant({"reference_metrics": signed})
+
+    assert signed
+    assert config.reference_metrics == signed
 
 
 def test_an_integer_in_a_float_ranges_grid_is_accepted(

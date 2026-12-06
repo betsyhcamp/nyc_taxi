@@ -36,11 +36,11 @@ writes it:
 | `model.name`                                | a label for records, matching `[a-z0-9_]+`                                                                                                                                                              |
 | `model.fit_predict_callable`                | what a backtest fold runs                                                                                                                                                                               |
 | `model.fit_callable`, `model.save_callable` | optional and independent; declare the fit when the fit-and-predict callable delegates to one                                                                                                            |
-| `model.features`                            | `exog_features`, valid by Train's rule, and the feature-engineering arguments such as `lags`                                                                                                            |
+| `model.features`                            | `exog_features`, columns the inputs carry, and the feature-engineering arguments such as `lags`                                                                                                         |
 | `model.fixed_hyperparameters`               | the other fixed values, `freq` and `n_jobs` among them                                                                                                                                                  |
 | `search_space`                              | per tuned name, `{type: float or int, low, high, log}`                                                                                                                                                  |
-| `validation_periods`, `test_periods`        | Train's `EvaluationPeriods`: validation months choose hyperparameters; optional test months score the choice once                                                                                       |
-| `objective`                                 | a registry `metric`, `wape` by default, and required `horizon_weights`, normalized; each origin counts once per horizon                                                                                 |
+| `validation_periods`, `test_periods`        | Train's `EvaluationPeriods`, each listing or deriving its start months: validation months choose hyperparameters; optional test months score the choice once                                            |
+| `objective`                                 | a `metric` falling as error falls, `wape` by default, and required `horizon_weights`, normalized; each origin counts once per horizon                                                                   |
 | `reference_metrics`                         | scored beside the objective, never its metric; `[wrmae_pooled, signed_bias_pooled]` by default                                                                                                          |
 | `sampler`                                   | `tpe`, `random` or `grid`, with a required `seed` from 0 to `2**32 - 1`. TPE's `constant_liar`, `multivariate` and `n_startup_trials` are required, since their defaults differ between Optuna versions |
 | `pruner`                                    | `wilcoxon` (the default), `median` or `none`                                                                                                                                                            |
@@ -71,10 +71,26 @@ hyperparameters, `predict_params` and `future_x_df`. `freq` and `lags`, like `n_
 are refused from the search space, since a range yields only a number.
 `rolling_mean_window` can be searched; the example holds it fixed by choice.
 
-**Months are always listed.** `EvaluationPeriods` says `null` means derive the months
-from the panel; studies must list `start_months` in both windows instead. The windows
-share `forecast_horizon_months`, and test starts after the last validation start
-month. `n_start_months` and `start_month_step` are required and ignored, as in Train.
+**Each window lists or derives its start months.** A listed `start_months` must be
+strictly increasing, and `n_start_months` and `start_month_step` are then ignored, as
+in Train. `null` derives them as Train does, from those two fields: test's latest
+period ends on the panel's last complete month, and validation's on the month before
+test's first start month, so the windows meet without sharing an origin. With no test
+window, validation's ends on the last complete month. The windows share
+`forecast_horizon_months`. When both list their months, test must start after
+validation's last start month.
+
+**Features are columns the inputs carry.** `exog_features` may name any column of the
+calendar or the additional file, each once, so adding a feature is adding a column and
+naming it. It never names `unique_id`, `ds` or `y`, since the exogenous frame is joined
+onto the panel. Which input holds a name is checked once the inputs are read. Train
+keeps its fixed menu; a chosen feature joins Feature's contract when its model moves to
+`src/fcstnyctaxi/models/`.
+
+**The objective falls as error falls.** `objective.metric` is `wape`, `wrmae_pooled` or
+`wrmae_per_series`, since a search keeps the lowest value and a signed bias metric is
+lowest for the most negative bias. Signed metrics remain valid `reference_metrics`. The
+horizon weights must sum to a finite total.
 
 **YAML's float trap.** PyYAML reads `1e-8` as text, since a float needs a dot and a
 signed exponent: write `1.0e-8`. Numbers and booleans load strictly, and any text that

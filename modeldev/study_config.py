@@ -14,7 +14,6 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    ValidationError,
     field_validator,
     model_validator,
 )
@@ -22,12 +21,11 @@ from tsbricks.runner import dynamic_import
 from yaml.representer import SafeRepresenter
 
 from modeldev._train import (
-    ADDITIONAL_EXOG_REQUIRED_COLUMNS,
     METRIC_NAMES,
+    PANEL_REQUIRED_COLUMNS,
     RELATIVE_METRIC_FNS,
     TRAIN_MODELS_HOME,
     EvaluationPeriods,
-    ModelSettings,
     _load_config_file,
 )
 
@@ -121,12 +119,20 @@ class StudyFeatures(BaseModel):
 
     @field_validator("exog_features")
     @classmethod
-    def _are_selectable_by_trains_rule(cls, features: list[str]) -> list[str]:
-        """Train's own rule, by building the class that holds it."""
-        try:
-            ModelSettings(exog_features=features)
-        except ValidationError as error:
-            raise ValueError(str(error.errors()[0]["ctx"]["error"])) from None
+    def _are_named_once_and_not_panel_columns(cls, features: list[str]) -> list[str]:
+        """Any input column may be a feature; which input holds each is checked once
+        the inputs are read."""
+        panel = sorted(set(features) & set(PANEL_REQUIRED_COLUMNS))
+        if panel:
+            raise ValueError(
+                f"names {panel}, among the panel's columns "
+                f"{list(PANEL_REQUIRED_COLUMNS)}; the exogenous frame is joined onto "
+                "the panel, so no feature may be one."
+            )
+        # Train accepts a repeat, and a fit then sees two columns with one name.
+        repeated = sorted({name for name in features if features.count(name) > 1})
+        if repeated:
+            raise ValueError(f"repeats {repeated}; name each feature once.")
         return features
 
     @model_validator(mode="after")
@@ -196,14 +202,20 @@ class IntRange(BaseModel):
         return self
 
 
-def _listed_months(field: str, periods: EvaluationPeriods) -> list[int]:
-    """A window's start months, refused when null or not strictly increasing."""
+def _listed_months(field: str, periods: EvaluationPeriods) -> list[int] | None:
+    """A window's listed start months, refused unless strictly increasing; None
+    when the window derives them."""
     months = periods.start_months
-    if months is None:
-        raise ValueError(f"{field}.start_months is null; a study lists its months.")
-    if any(later <= earlier for earlier, later in itertools.pairwise(months)):
+    if months is not None and any(
+        later <= earlier for earlier, later in itertools.pairwise(months)
+    ):
         raise ValueError(f"{field}.start_months {months} is not strictly increasing.")
     return months
+
+
+OBJECTIVE_METRICS: tuple[str, ...] = ("wape", "wrmae_pooled", "wrmae_per_series")
+"""The metrics a search may minimize, each falling as forecast error falls. A signed
+bias metric is lowest for the most negative bias, so it is a reference metric only."""
 
 
 class Objective(BaseModel):
@@ -214,9 +226,13 @@ class Objective(BaseModel):
 
     @field_validator("metric")
     @classmethod
-    def _is_a_registry_metric(cls, metric: str) -> str:
-        if metric not in METRIC_NAMES:
-            raise ValueError(f"{metric!r} is not one of {list(METRIC_NAMES)}.")
+    def _falls_as_error_falls(cls, metric: str) -> str:
+        if metric not in OBJECTIVE_METRICS:
+            raise ValueError(
+                f"{metric!r} is not one of {list(OBJECTIVE_METRICS)}, the metrics "
+                "that fall as forecast error falls; a signed metric may be a "
+                "reference metric."
+            )
         return metric
 
     @field_validator("horizon_weights")
@@ -231,6 +247,9 @@ class Objective(BaseModel):
         }
         if refused:
             raise ValueError(f"{refused} must be finite and above zero.")
+        # Normalizing by an infinite total turns every weight into 0.0.
+        if not math.isfinite(sum(weights.values())):
+            raise ValueError(f"{weights} sum past the largest float; scale them down.")
         return weights
 
 
@@ -343,20 +362,9 @@ class StudyConfig(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _additional_exog_features_have_their_input(self) -> "StudyConfig":
-        needed = sorted(
-            set(self.model.features.exog_features)
-            & set(ADDITIONAL_EXOG_REQUIRED_COLUMNS)
-        )
-        if needed and self.inputs.additional_exog is None:
-            raise ValueError(
-                f"model.features.exog_features names {needed}, from the additional "
-                "exogenous file, and inputs.additional_exog is not set."
-            )
-        return self
-
-    @model_validator(mode="after")
-    def _windows_are_listed_ordered_and_aligned(self) -> "StudyConfig":
+    def _windows_are_ordered_and_aligned(self) -> "StudyConfig":
+        """Derived months are known only once the panel is read, so the order is
+        checked here only when both windows list theirs."""
         validation = _listed_months("validation_periods", self.validation_periods)
         if self.test_periods is None:
             return self
@@ -368,7 +376,7 @@ class StudyConfig(BaseModel):
                 f"{self.test_periods.forecast_horizon_months}, and validation's is "
                 f"{horizon}; one objective scores one set of horizons."
             )
-        if test[0] <= validation[-1]:
+        if validation is not None and test is not None and test[0] <= validation[-1]:
             raise ValueError(
                 f"test_periods.start_months begins at {test[0]}, not after "
                 f"validation's last start month, {validation[-1]}."

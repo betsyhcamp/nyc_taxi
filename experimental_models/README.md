@@ -37,7 +37,9 @@ does not carry their dependencies.
 A model leaves this directory by being chosen, not by being finished. A `pipeline/`
 model moves to `src/fcstnyctaxi/models/` unchanged, since both homes share one
 contract, and registers through Train's usual path: its config, a `model_settings`
-entry, the image probe's import, and its libraries in the `train` group.
+entry, the image probe's import, and its libraries in the `train` group. A study may
+name any input column as a feature, and Train only the columns of Feature's contract,
+so a feature the model was chosen with joins that contract when the model moves.
 
 No per-model tests are required while a model lives in `pipeline/`. The study
 harness will run it at every study start; its model tests are written when it moves
