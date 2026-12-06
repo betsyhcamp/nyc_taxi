@@ -38,6 +38,7 @@ writes it:
 | `model.fit_callable`, `model.save_callable` | optional and independent; declare the fit when the fit-and-predict callable delegates to one                                                                                                            |
 | `model.features`                            | `exog_features`, columns the inputs carry, and the feature-engineering arguments such as `lags`                                                                                                         |
 | `model.fixed_hyperparameters`               | the other fixed values, `freq` and `n_jobs` among them                                                                                                                                                  |
+| `benchmark`                                 | the model every comparison is against: a block like `model`'s, with no `save_callable`                                                                                                                  |
 | `search_space`                              | per tuned name, `{type: float or int, low, high, log}`                                                                                                                                                  |
 | `validation_periods`, `test_periods`        | Train's `EvaluationPeriods`, each listing or deriving its start months: validation months choose hyperparameters; optional test months score the choice once                                            |
 | `objective`                                 | a `metric` falling as error falls, `wape` by default, and required `horizon_weights`, normalized; each origin counts once per horizon                                                                   |
@@ -55,7 +56,8 @@ live under `fcstnyctaxi.models` (Train's models) or `experimental_models.pipelin
 elsewhere is refused before its module is imported.
 
 **Each name in one place.** A name in two of `features`, `fixed_hyperparameters` and
-`search_space` is refused. Hyperparameters end in the fit callable when one is
+`search_space` is refused, and in both of the benchmark's `features` and
+`fixed_hyperparameters`. Hyperparameters end in the fit callable when one is
 declared, otherwise in the fit-and-predict callable. That endpoint must declare no
 `**kwargs` and must name every hyperparameter, so a misspelling fails at load. With a
 declared fit, the fit-and-predict callable must take every hyperparameter too, by name
@@ -65,6 +67,12 @@ or through `**kwargs`. Every required parameter of either must be supplied.
 the value the study sets in `features` or `fixed_hyperparameters`, or else the default,
 must be the integer 1. `OMP_NUM_THREADS=1` caps XGBoost but not LightGBM, and one
 thread keeps a run reproducible.
+
+**The benchmark is a model in another role.** Its callables are checked as the
+model's are, `n_jobs` included, from its own `features` and `fixed_hyperparameters`,
+since it has no search space. It declares no `save_callable`, since a benchmark's
+models are never saved. Its `name` differs from `model.name`, since one name in both
+roles would label two forecasts as one; compare a model with itself under two names.
 
 **`freq` is a fixed hyperparameter** because tsbricks hands a callable only its
 hyperparameters, `predict_params` and `future_x_df`. `freq` and `lags`, like `n_jobs`,

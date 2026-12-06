@@ -33,6 +33,13 @@ model:
     freq: W-SUN
     n_jobs: 1
 
+benchmark:
+  name: stand_in_benchmark
+  fit_predict_callable: stand_in_models.mean_fit_predict
+  features: {}
+  fixed_hyperparameters:
+    freq: W-SUN
+
 search_space:
   alpha:
     type: float
@@ -87,7 +94,8 @@ def config_dir(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def study_config_yaml() -> str:
-    """A valid study config file naming the delegating stand-in pair."""
+    """A valid study config file naming the delegating stand-in pair and a strict
+    stand-in benchmark."""
     return _STUDY_CONFIG_YAML
 
 

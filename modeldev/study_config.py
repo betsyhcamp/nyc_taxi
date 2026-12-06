@@ -23,7 +23,6 @@ from yaml.representer import SafeRepresenter
 from modeldev._train import (
     METRIC_NAMES,
     PANEL_REQUIRED_COLUMNS,
-    RELATIVE_METRIC_FNS,
     TRAIN_MODELS_HOME,
     EvaluationPeriods,
     _load_config_file,
@@ -280,6 +279,24 @@ class GridSamplerSettings(BaseModel):
     grid: dict[str, list[float | int]]
 
 
+_BLOCKS = ("model", "benchmark")
+
+
+def _hyperparameter_places(
+    config: "StudyConfig", block: str
+) -> dict[str, Mapping[str, Any]]:
+    """Where a block writes its hyperparameters, keyed by field; only the model
+    searches."""
+    settings: StudyModel = getattr(config, block)
+    places: dict[str, Mapping[str, Any]] = {
+        f"{block}.features": settings.features.arguments,
+        f"{block}.fixed_hyperparameters": settings.fixed_hyperparameters,
+    }
+    if block == "model":
+        places["search_space"] = config.search_space
+    return places
+
+
 class StudyConfig(BaseModel):
     """One study config file: everything that defines a study."""
 
@@ -287,6 +304,7 @@ class StudyConfig(BaseModel):
 
     inputs: StudyInputs
     model: StudyModel
+    benchmark: StudyModel
     search_space: dict[
         str, Annotated[FloatRange | IntRange, Field(discriminator="type")]
     ]
@@ -303,14 +321,6 @@ class StudyConfig(BaseModel):
     fold_artifacts: Literal["none", "last", "last_per_month", "all"] | list[date] = (
         "last_per_month"
     )
-
-    @property
-    def needs_benchmark(self) -> bool:
-        """Whether a relative objective or reference metric needs a benchmark."""
-        return any(
-            name in RELATIVE_METRIC_FNS
-            for name in (self.objective.metric, *self.reference_metrics)
-        )
 
     @field_validator("reference_metrics")
     @classmethod
@@ -339,19 +349,35 @@ class StudyConfig(BaseModel):
 
     @model_validator(mode="after")
     def _each_name_in_one_place(self) -> "StudyConfig":
-        places = {
-            "model.features": set(self.model.features.arguments),
-            "model.fixed_hyperparameters": set(self.model.fixed_hyperparameters),
-            "search_space": set(self.search_space),
-        }
-        for (first, first_names), (second, second_names) in itertools.combinations(
-            places.items(), 2
-        ):
-            shared = sorted(first_names & second_names)
-            if shared:
-                raise ValueError(
-                    f"{first} and {second} both name {shared}; name each once."
-                )
+        for block in _BLOCKS:
+            places = _hyperparameter_places(self, block)
+            for first, second in itertools.combinations(places, 2):
+                shared = sorted(set(places[first]) & set(places[second]))
+                if shared:
+                    raise ValueError(
+                        f"{first} and {second} both name {shared}; name each once."
+                    )
+        return self
+
+    @model_validator(mode="after")
+    def _benchmark_saves_nothing(self) -> "StudyConfig":
+        if self.benchmark.save_callable is not None:
+            raise ValueError(
+                "benchmark.save_callable is set, and a benchmark's models are never "
+                "saved; remove it."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _roles_have_distinct_names(self) -> "StudyConfig":
+        """Evaluate refuses one name in both roles only once the benchmark is scored,
+        which may be the first record call."""
+        if self.benchmark.name == self.model.name:
+            raise ValueError(
+                f"benchmark.name and model.name are both {self.model.name!r}, which "
+                "would label two forecasts as one; compare a model with itself under "
+                "two names."
+            )
         return self
 
     @model_validator(mode="after")
@@ -524,17 +550,14 @@ def _takes_var_keyword(parameters: Mapping[str, inspect.Parameter]) -> bool:
 
 def _check_the_hyperparameters_reach(
     config: StudyConfig,
+    block: str,
     field: str,
     dotted_path: str,
     parameters: Mapping[str, inspect.Parameter],
 ) -> None:
     """Each hyperparameter must be a named parameter unless the callable takes
     ``**kwargs``, and each required parameter must be supplied."""
-    places = {
-        "model.features": config.model.features.arguments,
-        "model.fixed_hyperparameters": config.model.fixed_hyperparameters,
-        "search_space": config.search_space,
-    }
+    places = _hyperparameter_places(config, block)
     keywords = {name: p for name, p in parameters.items() if p.kind in _KEYWORD_KINDS}
     named = set(keywords) - _DATA_PARAMETERS
     if not _takes_var_keyword(parameters):
@@ -552,12 +575,12 @@ def _check_the_hyperparameters_reach(
     if missing:
         raise ValueError(
             f"{field} {dotted_path!r} requires {missing}, which the study does not "
-            "supply; set them in model.fixed_hyperparameters."
+            f"supply; set them in {block}.fixed_hyperparameters."
         )
 
 
 def _check_the_endpoint(
-    config: StudyConfig, field: str, dotted_path: str, endpoint: Any
+    config: StudyConfig, block: str, field: str, dotted_path: str, endpoint: Any
 ) -> None:
     """The endpoint must be strict and take the hyperparameters, and a thread count
     must resolve to the integer 1."""
@@ -567,50 +590,59 @@ def _check_the_endpoint(
             f"{field} {dotted_path!r} takes **kwargs, which would swallow a misspelled "
             "hyperparameter: declare the fit callable, or make the callable strict."
         )
-    _check_the_hyperparameters_reach(config, field, dotted_path, parameters)
+    _check_the_hyperparameters_reach(config, block, field, dotted_path, parameters)
     if "n_jobs" in parameters:
         # _each_name_in_one_place keeps the two disjoint, so neither overrides.
-        settings = {
-            **config.model.features.arguments,
-            **config.model.fixed_hyperparameters,
-        }
-        n_jobs = settings.get("n_jobs", parameters["n_jobs"].default)
+        settings: StudyModel = getattr(config, block)
+        given = {**settings.features.arguments, **settings.fixed_hyperparameters}
+        n_jobs = given.get("n_jobs", parameters["n_jobs"].default)
         # type(...) is int: True and 1.0 both equal 1.
         if not (type(n_jobs) is int and n_jobs == 1):
             raise ValueError(
                 f"{field} {dotted_path!r} would run n_jobs={n_jobs!r}; set "
-                "model.fixed_hyperparameters.n_jobs to 1, since more threads make a "
-                "fit irreproducible."
+                f"{block}.fixed_hyperparameters.n_jobs to 1, since more threads make "
+                "a fit irreproducible."
             )
 
 
-def _check_callables(config: StudyConfig) -> None:
-    """Every home before any import, then the endpoint: the fit when one is declared.
-    A declared fit's wrapper is checked too, since tsbricks hands it the
-    hyperparameters first."""
-    declared = {
-        "model.fit_predict_callable": config.model.fit_predict_callable,
-        "model.fit_callable": config.model.fit_callable,
-        "model.save_callable": config.model.save_callable,
+def _declared_callables(config: StudyConfig, block: str) -> dict[str, str]:
+    """A block's declared callables, keyed by field."""
+    settings: StudyModel = getattr(config, block)
+    fields = {
+        "fit_predict_callable": settings.fit_predict_callable,
+        "fit_callable": settings.fit_callable,
+        "save_callable": settings.save_callable,
     }
-    declared = {field: path for field, path in declared.items() if path is not None}
-    for field, path in declared.items():
-        _require_a_home(field, path)
-    resolved = {field: _resolve(field, path) for field, path in declared.items()}
-    endpoint = (
-        "model.fit_callable"
-        if config.model.fit_callable is not None
-        else "model.fit_predict_callable"
-    )
-    _check_the_endpoint(config, endpoint, declared[endpoint], resolved[endpoint])
-    if config.model.fit_callable is not None:
-        wrapper = "model.fit_predict_callable"
-        _check_the_hyperparameters_reach(
-            config,
-            wrapper,
-            declared[wrapper],
-            inspect.signature(resolved[wrapper]).parameters,
+    return {
+        f"{block}.{name}": path for name, path in fields.items() if path is not None
+    }
+
+
+def _check_callables(config: StudyConfig) -> None:
+    """Every home in both blocks before any import, then each block's endpoint: its
+    fit when one is declared. A declared fit's wrapper is checked too, since tsbricks
+    hands it the hyperparameters first."""
+    declared = {block: _declared_callables(config, block) for block in _BLOCKS}
+    for fields in declared.values():
+        for field, path in fields.items():
+            _require_a_home(field, path)
+    for block, fields in declared.items():
+        resolved = {field: _resolve(field, path) for field, path in fields.items()}
+        wrapper = f"{block}.fit_predict_callable"
+        endpoint = (
+            f"{block}.fit_callable" if f"{block}.fit_callable" in fields else wrapper
         )
+        _check_the_endpoint(
+            config, block, endpoint, fields[endpoint], resolved[endpoint]
+        )
+        if endpoint != wrapper:
+            _check_the_hyperparameters_reach(
+                config,
+                block,
+                wrapper,
+                fields[wrapper],
+                inspect.signature(resolved[wrapper]).parameters,
+            )
 
 
 def load_study_config(path: Path) -> StudyConfig:

@@ -71,6 +71,24 @@ _SCHEMA_FAULTS = [
         "model.fixed_hyperparameters and search_space",
         id="name_in_fixed_and_searched",
     ),
+    pytest.param(
+        {
+            "benchmark.features.window": 4,
+            "benchmark.fixed_hyperparameters.window": 4,
+        },
+        "benchmark.features and benchmark.fixed_hyperparameters",
+        id="benchmark_name_in_features_and_fixed",
+    ),
+    pytest.param(
+        {"benchmark.save_callable": "stand_in_models.save_nothing"},
+        "benchmark.save_callable",
+        id="benchmark_save",
+    ),
+    pytest.param(
+        {"benchmark.name": "stand_in"},
+        "benchmark.name and model.name",
+        id="role_names_equal",
+    ),
     pytest.param(_N_JOBS_SEARCHED, "search_space.n_jobs", id="n_jobs_searched"),
     pytest.param(
         {
@@ -309,6 +327,17 @@ def test_an_unknown_key_is_refused(load_variant: LoadVariant, dotted: str) -> No
         load_variant({dotted: 1})
 
 
+def test_a_missing_benchmark_is_refused(
+    study_config_yaml: str, load_study_text: Callable[[str], StudyConfig]
+) -> None:
+    """Every study is compared with a benchmark its file declares."""
+    data = yaml.safe_load(study_config_yaml)
+    del data["benchmark"]
+
+    with pytest.raises(ValidationError, match=r"benchmark\n  Field required"):
+        load_study_text(yaml.safe_dump(data, sort_keys=False))
+
+
 def test_a_repeated_key_is_refused(
     study_config_yaml: str, load_study_text: Callable[[str], StudyConfig]
 ) -> None:
@@ -500,27 +529,18 @@ def test_numeric_looking_text_is_refused_with_unquoting_offered_only_if_meant(
     assert message.endswith("If a number was meant, drop the quotes.")
 
 
-@pytest.mark.parametrize(
-    ("edits", "expected"),
-    [
-        ({"objective.metric": "wrmae_pooled", "reference_metrics": ["wape"]}, True),
-        ({"reference_metrics": ["wrmae_pooled"]}, True),
-        ({"reference_metrics": ["signed_bias_pooled"]}, False),
-    ],
-    ids=["relative_objective", "relative_reference", "both_absolute"],
-)
-def test_needs_benchmark_when_the_objective_or_a_reference_is_relative(
-    load_variant: LoadVariant, edits: dict[str, Any], expected: bool
-) -> None:
-    """A relative metric scores against naive, whose row the study must then run."""
-    assert load_variant(edits).needs_benchmark is expected
-
-
 # ================================================
 # The callable checks: homes, resolving, and the endpoint's signature
 # ================================================
 
-_CALLABLE_FIELDS = ["fit_predict_callable", "fit_callable", "save_callable"]
+# The benchmark's save_callable is refused by the schema, before any callable check.
+_CALLABLE_FIELDS = [
+    "model.fit_predict_callable",
+    "model.fit_callable",
+    "model.save_callable",
+    "benchmark.fit_predict_callable",
+    "benchmark.fit_callable",
+]
 _ZERO_SHOT = {
     "model.fit_predict_callable": "stand_in_models.zero_shot_fit_predict",
     "model.fit_callable": None,
@@ -559,9 +579,9 @@ def test_a_callable_outside_every_home_is_refused_before_import(
 ) -> None:
     """A missing module refused by the homes check, not an import, proves the order."""
     with pytest.raises(
-        ValueError, match=re.escape(f"model.{field} {dotted_path!r} is outside")
+        ValueError, match=re.escape(f"{field} {dotted_path!r} is outside")
     ) as error:
-        load_variant({f"model.{field}": dotted_path})
+        load_variant({field: dotted_path})
 
     assert "pipeline contract" in str(error.value)
 
@@ -580,9 +600,9 @@ def test_a_callable_that_does_not_resolve_is_refused_naming_the_field(
 ) -> None:
     """dynamic_import's own error reaches the author, under the field that names it."""
     with pytest.raises(
-        ValueError, match=re.escape(f"model.{field} {dotted_path!r} does not resolve")
+        ValueError, match=re.escape(f"{field} {dotted_path!r} does not resolve")
     ) as error:
-        load_variant({f"model.{field}": dotted_path})
+        load_variant({field: dotted_path})
 
     assert raised in str(error.value)
 
@@ -610,6 +630,50 @@ def test_a_loose_callable_without_a_fit_is_refused(load_variant: LoadVariant) ->
         )
 
 
+def test_a_loose_benchmark_without_a_fit_is_refused(
+    load_variant: LoadVariant,
+) -> None:
+    """The benchmark's endpoint is held to the model's rule."""
+    with pytest.raises(
+        ValueError,
+        match=re.escape("benchmark.fit_predict_callable 'stand_in_models.loose")
+        + ".*declare the fit callable, or make the callable strict",
+    ):
+        load_variant(
+            {"benchmark.fit_predict_callable": "stand_in_models.loose_fit_predict"}
+        )
+
+
+def test_a_benchmark_thread_count_above_1_is_refused_beside_a_model_at_1(
+    load_variant: LoadVariant,
+) -> None:
+    """The benchmark's own settings decide its n_jobs, not the model's."""
+    with pytest.raises(
+        ValueError, match="would run n_jobs=2.*benchmark.fixed_hyperparameters.n_jobs"
+    ):
+        load_variant(
+            {
+                "model.fixed_hyperparameters.n_jobs": 1,
+                "benchmark.fit_predict_callable": (
+                    "stand_in_models.threaded_mean_fit_predict"
+                ),
+            }
+        )
+
+
+def test_a_required_benchmark_parameter_names_the_benchmarks_field(
+    load_variant: LoadVariant,
+) -> None:
+    """The fix goes in the benchmark's block, so the message says so."""
+    with pytest.raises(
+        ValueError,
+        match=re.escape("requires ['freq']")
+        + ".*"
+        + re.escape("set them in benchmark.fixed_hyperparameters"),
+    ):
+        load_variant({"benchmark.fixed_hyperparameters": {}})
+
+
 def test_the_delegating_pair_is_checked_against_its_fit(
     load_variant: LoadVariant,
 ) -> None:
@@ -634,8 +698,10 @@ def test_a_zero_shot_callable_with_no_fit_and_no_n_jobs_is_accepted(
         {"model.features.window": 4},
         {"model.fixed_hyperparameters.gamma": 1.0},
         {"search_space.gamma": {"type": "float", "low": 0.1, "high": 1.0}},
+        {"benchmark.features.window": 4},
+        {"benchmark.fixed_hyperparameters.gamma": 1.0},
     ],
-    ids=["features", "fixed", "searched"],
+    ids=["features", "fixed", "searched", "benchmark_features", "benchmark_fixed"],
 )
 def test_a_name_the_endpoint_lacks_is_refused(
     load_variant: LoadVariant, edits: dict[str, Any]
@@ -695,9 +761,9 @@ def test_a_path_to_something_not_callable_is_refused(
     """A module imports cleanly and fails only when the study first calls it."""
     with pytest.raises(
         ValueError,
-        match=re.escape(f"model.{field} 'stand_in_models.pd' is not callable"),
+        match=re.escape(f"{field} 'stand_in_models.pd' is not callable"),
     ):
-        load_variant({f"model.{field}": "stand_in_models.pd"})
+        load_variant({field: "stand_in_models.pd"})
 
 
 def test_a_required_parameter_the_study_does_not_supply_is_refused(
@@ -720,6 +786,28 @@ def test_a_strict_wrapper_of_a_declared_fit_must_take_every_hyperparameter(
     ):
         load_variant(
             {"model.fit_predict_callable": "stand_in_models.zero_shot_fit_predict"}
+        )
+
+
+def test_a_benchmarks_strict_wrapper_of_a_declared_fit_must_take_its_names(
+    load_variant: LoadVariant,
+) -> None:
+    """The benchmark's wrapper receives its hyperparameters first, as the model's."""
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "benchmark.fixed_hyperparameters names ['n_jobs'], which "
+            "benchmark.fit_predict_callable"
+        ),
+    ):
+        load_variant(
+            {
+                "benchmark.fit_predict_callable": (
+                    "stand_in_models.zero_shot_fit_predict"
+                ),
+                "benchmark.fit_callable": "stand_in_models.delegating_fit",
+                "benchmark.fixed_hyperparameters.n_jobs": 1,
+            }
         )
 
 

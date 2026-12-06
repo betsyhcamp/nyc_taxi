@@ -10,9 +10,8 @@ from typing import Any
 import pandas as pd
 
 
-def _repeat_last(train_df: pd.DataFrame, horizon: int, freq: str) -> pd.DataFrame:
-    """Each series' last value, ``horizon`` steps on."""
-    last = train_df.sort_values("ds").groupby("unique_id").tail(1)
+def _hold(levels: pd.DataFrame, horizon: int, freq: str) -> pd.DataFrame:
+    """Each series' ``y`` held for the ``horizon`` steps after its ``ds``."""
     return pd.concat(
         pd.DataFrame(
             {
@@ -21,8 +20,13 @@ def _repeat_last(train_df: pd.DataFrame, horizon: int, freq: str) -> pd.DataFram
                 "ypred": row.y,
             }
         )
-        for row in last.itertuples()
+        for row in levels.itertuples()
     ).reset_index(drop=True)
+
+
+def _repeat_last(train_df: pd.DataFrame, horizon: int, freq: str) -> pd.DataFrame:
+    """Each series' last value, ``horizon`` steps on."""
+    return _hold(train_df.sort_values("ds").groupby("unique_id").tail(1), horizon, freq)
 
 
 def delegating_fit(
@@ -94,6 +98,32 @@ def threaded_fit(
 ) -> dict[str, Any]:
     """``delegating_fit`` with a thread count that defaults above 1."""
     return delegating_fit(train_df, freq, exog_df, lags, alpha, depth, n_jobs)
+
+
+def mean_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """A strict benchmark holding each series' training mean, unlike the model."""
+    levels = (
+        train_df.groupby("unique_id")
+        .agg(ds=("ds", "max"), y=("y", "mean"))
+        .reset_index()
+    )
+    return _hold(levels, horizon, freq)
+
+
+def threaded_mean_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+    n_jobs: int = 2,
+) -> pd.DataFrame:
+    """``mean_fit_predict`` with a thread count that defaults above 1."""
+    return mean_fit_predict(train_df, horizon, freq, future_x_df)
 
 
 def save_nothing(model_obj: Any, model_dir: Path) -> None:
