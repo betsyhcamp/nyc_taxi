@@ -234,9 +234,8 @@ def compute_backtest_outputs(
         calendar_df: The trimmed fiscal calendar, read here as a dimension table.
         additional_exog_df: The trimmed exogenous features file, which drives the
             assembled frame's row set. None for a run with no such file.
-        exog_features: Columns this model consumes, from either contract and from
-            its `model_settings` entry. Empty for a model that takes none, which
-            then receives no frame.
+        exog_features: Columns this model consumes, each from exactly one frame
+            given. Empty for a model that takes none, which then receives no frame.
         return_fold_artifacts: Whose fitted values and model to keep, in memory:
             None keeps none, "all" every fold of this call, a frozenset of
             `pd.Timestamp` origins exactly those folds.

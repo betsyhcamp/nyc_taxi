@@ -283,9 +283,10 @@ def test_a_model_with_no_features_is_handed_no_frame(
 # shipped config cannot tell a passed value from a dropped one. These values differ
 # from the shipped ones and from each other.
 #
-# time_series_a drops from 7 to 1 two weeks before the origin (week index 7);
-# time_series_b holds at 2. Over the 2-week tier lookback series a averages 1, below b,
-# so takes the lower label; over all 8 weeks, 5.5. Its 3-week weight is sqrt(7 + 1 + 1).
+# time_series_a's last two observed values, week indexes 6 and 7 (the origin), are 1,
+# down from 7; time_series_b holds at 2. Over the 2-week tier lookback series a
+# averages 1, below b, so takes the lower label; over all 8 weeks, 5.5. Its 3-week
+# weight is sqrt(7 + 1 + 1).
 # ================================================
 
 _TIERING = Tiering(trailing_weeks=2, tier_labels=["small", "large"])
@@ -294,7 +295,8 @@ _EXPECTED_TIER_AND_WEIGHT = ("small", 3.0)
 
 
 def _falling_panel() -> pd.DataFrame:
-    """time_series_a falls two weeks before the origin; time_series_b holds."""
+    """time_series_a's last two observed values, week indexes 6 and 7 (the origin),
+    are 1, down from 7; time_series_b holds at 2."""
     levels = {"time_series_a": [7.0] * 6 + [1.0] * 10, "time_series_b": [2.0] * 16}
     return pd.DataFrame(
         [
@@ -1130,18 +1132,20 @@ def test_an_exogenous_path_naming_another_artifact_is_refused_by_frame_name(
         backtest_impl(**staged)
 
 
-def test_the_impl_passes_the_models_own_configured_features(
+def test_the_impl_passes_what_its_modeling_config_declares(
     staged: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A wiring that read no config at all would pass an empty tuple, which the
-    shipped entry for this model also is, so the staged config declares a column."""
+    """Shipped values equal an unwired argument's, so the staged config differs."""
     document = _shipped_modeling().model_dump(by_alias=True, exclude_none=True)
     document["model_settings"][MODEL_NAME]["exog_features"] = ["count_workdays"]
+    document["tiering"] = _TIERING.model_dump()
+    document["weighting"] = _WEIGHTING.model_dump()
     save_config(document, staged["compose_configs_dir"] / "modeling.yaml")
     seen: dict[str, Any] = {}
 
     def _capture(**kwargs: Any) -> BacktestOutputs:
-        seen["exog_features"] = kwargs["exog_features"]
+        for name in ("tiering", "weighting", "exog_features"):
+            seen[name] = kwargs[name]
         return compute_backtest_outputs(**kwargs)
 
     monkeypatch.setattr(
@@ -1149,6 +1153,8 @@ def test_the_impl_passes_the_models_own_configured_features(
     )
     backtest_impl(**staged)
 
+    assert seen["tiering"] == _TIERING
+    assert seen["weighting"] == _WEIGHTING
     assert seen["exog_features"] == ("count_workdays",)
 
 
