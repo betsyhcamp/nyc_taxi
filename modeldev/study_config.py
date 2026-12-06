@@ -21,12 +21,17 @@ from pydantic import (
 from tsbricks.runner import dynamic_import
 from yaml.representer import SafeRepresenter
 
-from fcstnyctaxi.lib.config.loading import _load_config_file
-from fcstnyctaxi.lib.fold_metrics import METRIC_NAMES, RELATIVE_METRIC_FNS
-from fcstnyctaxi.schemas.config.train import EvaluationPeriods, ModelSettings
-from fcstnyctaxi.schemas.run_outputs import ADDITIONAL_EXOG_REQUIRED_COLUMNS
+from modeldev._train import (
+    ADDITIONAL_EXOG_REQUIRED_COLUMNS,
+    METRIC_NAMES,
+    RELATIVE_METRIC_FNS,
+    TRAIN_MODELS_HOME,
+    EvaluationPeriods,
+    ModelSettings,
+    _load_config_file,
+)
 
-CALLABLE_HOMES: tuple[str, ...] = ("fcstnyctaxi.models", "experimental_models.pipeline")
+CALLABLE_HOMES: tuple[str, ...] = (TRAIN_MODELS_HOME, "experimental_models.pipeline")
 """The packages holding callables on the pipeline contract. Location is the only signal
 a check can read, since nothing in a callable reveals its contract."""
 

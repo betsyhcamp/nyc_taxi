@@ -6,16 +6,15 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, cast
 
-from fcstnyctaxi.lib.config.bindings import train_modeling_bindings
-from fcstnyctaxi.lib.config.composition import compose_config
-from fcstnyctaxi.lib.config.loading import _load_config_file
-from fcstnyctaxi.schemas.config.train import TrainModelingConfig
+from modeldev._train import (
+    BACKTEST_FRAGMENT,
+    DATA_FRAGMENT,
+    TrainModelingConfig,
+    _load_config_file,
+    compose_config,
+    train_modeling_bindings,
+)
 from modeldev.study_config import StudyConfig
-
-# Relative to config_dir, as in fcstnyctaxi/lib/config/bindings.py; a move there
-# raises FileNotFoundError here.
-_DATA_FRAGMENT = Path("base/data.yaml")
-_BACKTEST_FRAGMENT = Path("train/backtest.yaml")
 
 
 @dataclass(frozen=True)
@@ -68,8 +67,8 @@ def resolve_study(config: StudyConfig, config_dir: Path) -> ResolvedStudy:
             "averaging": "each_origin_once",
         },
         "train_layers": {
-            "data": _load_config_file(config_dir / _DATA_FRAGMENT)["data"],
-            "backtest": _load_config_file(config_dir / _BACKTEST_FRAGMENT),
+            "data": _load_config_file(config_dir / DATA_FRAGMENT)["data"],
+            "backtest": _load_config_file(config_dir / BACKTEST_FRAGMENT),
             "tiering": modeling.tiering.model_dump(mode="json"),
             "weighting": modeling.weighting.model_dump(mode="json"),
         },
