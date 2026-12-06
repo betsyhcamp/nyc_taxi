@@ -42,7 +42,7 @@ from fcstnyctaxi.lib.period_utils import (
 )
 from fcstnyctaxi.lib.storage_layout import composed_config_filename
 from fcstnyctaxi.lib.utils import get_project_root_dir
-from fcstnyctaxi.schemas.config.train import TrainModelingConfig
+from fcstnyctaxi.schemas.config.train import Tiering, TrainModelingConfig, Weighting
 from fcstnyctaxi.schemas.run_identity import (
     TRAIN_IDENTITY_RECORD_FIELDS,
     TrainRunIdentity,
@@ -274,6 +274,101 @@ def test_a_model_with_no_features_is_handed_no_frame(
 
 
 # ================================================
+# compute_backtest_outputs: its own tier and weight settings
+#
+# Each value the fold loop reads defaults, in its function, to the shipped one, so the
+# shipped config cannot tell a passed value from a dropped one. These values differ
+# from the shipped ones and from each other.
+#
+# time_series_a drops from 7 to 1 two weeks before the origin (week index 7);
+# time_series_b holds at 2. Over the 2-week tier lookback series a averages 1, below b,
+# so takes the lower label; over all 8 weeks, 5.5. Its 3-week weight is sqrt(7 + 1 + 1).
+# ================================================
+
+_TIERING = Tiering(trailing_weeks=2, tier_labels=["small", "large"])
+_WEIGHTING = Weighting(trailing_weeks=3, dampening="sqrt")
+_EXPECTED_TIER_AND_WEIGHT = ("small", 3.0)
+
+
+def _falling_panel() -> pd.DataFrame:
+    """time_series_a falls two weeks before the origin; time_series_b holds."""
+    levels = {"time_series_a": [7.0] * 6 + [1.0] * 10, "time_series_b": [2.0] * 16}
+    return pd.DataFrame(
+        [
+            {"unique_id": uid, "ds": week, "y": y}
+            for uid, values in levels.items()
+            for week, y in zip(_WEEKS, values, strict=True)
+        ]
+    )
+
+
+def _tier_and_weight_of_a(
+    calendar_df: pd.DataFrame, tiering: Tiering, weighting: Weighting
+) -> tuple[str, float]:
+    """time_series_a's tier and weight at the one origin, off a real output row."""
+    outputs = compute_backtest_outputs(
+        cfg=_cfg([(7, 2)]),
+        modeling=_shipped_modeling().model_copy(
+            update={"tiering": tiering, "weighting": weighting}
+        ),
+        ts_df=_falling_panel(),
+        calendar_df=calendar_df,
+        additional_exog_df=None,
+        exog_features=_NO_EXOG,
+    )
+    rows = outputs.monthly_series
+    row = rows.loc[rows["unique_id"] == "time_series_a"].iloc[0]
+    return str(row["tier"]), float(row["series_weight"])
+
+
+def test_the_backtest_uses_its_own_tier_and_weight_settings(
+    calendar_df: pd.DataFrame,
+) -> None:
+    """Hand-computed: an expectation from assign_tiers would test it against itself."""
+    assert (
+        _tier_and_weight_of_a(calendar_df, _TIERING, _WEIGHTING)
+        == _EXPECTED_TIER_AND_WEIGHT
+    )
+
+
+def test_every_shipped_value_and_the_swapped_lookbacks_change_the_asserted_row(
+    calendar_df: pd.DataFrame,
+) -> None:
+    """The fixture's own check: on a small panel two lookbacks can give equal tiers."""
+    shipped = _shipped_modeling()
+    cases = {
+        "tier lookback": (
+            _TIERING.model_copy(
+                update={"trailing_weeks": shipped.tiering.trailing_weeks}
+            ),
+            _WEIGHTING,
+        ),
+        "tier labels": (
+            _TIERING.model_copy(update={"tier_labels": shipped.tiering.tier_labels}),
+            _WEIGHTING,
+        ),
+        "weight lookback": (
+            _TIERING,
+            _WEIGHTING.model_copy(
+                update={"trailing_weeks": shipped.weighting.trailing_weeks}
+            ),
+        ),
+        "dampening": (
+            _TIERING,
+            _WEIGHTING.model_copy(update={"dampening": shipped.weighting.dampening}),
+        ),
+        "swapped lookbacks": (
+            _TIERING.model_copy(update={"trailing_weeks": _WEIGHTING.trailing_weeks}),
+            _WEIGHTING.model_copy(update={"trailing_weeks": _TIERING.trailing_weeks}),
+        ),
+    }
+
+    for case, (tiering, weighting) in cases.items():
+        result = _tier_and_weight_of_a(calendar_df, tiering, weighting)
+        assert result != _EXPECTED_TIER_AND_WEIGHT, case
+
+
+# ================================================
 # Fold artifacts: the chosen folds' fitted values and models
 # ================================================
 
@@ -385,6 +480,31 @@ def test_a_fold_selection_that_matches_nothing_raises_before_the_loop(
     """A selection filtered with the wrong origin type comes out empty or unmatched."""
     with pytest.raises(ValueError, match=message):
         _run_keeping(ts_df, calendar_df, modeling, return_fold_artifacts)
+
+    assert _fit_calls == []
+
+
+def test_a_selection_naming_one_origin_outside_the_call_raises_before_the_loop(
+    ts_df: pd.DataFrame, calendar_df: pd.DataFrame, modeling: TrainModelingConfig
+) -> None:
+    """A whole-window selection on a narrower call: one match must not hide a miss."""
+    cfg = _cfg(_TWO_ORIGINS[:1])
+    # Self-check: the call runs the selection's first origin, so only one is unknown.
+    call_origins = normalized_origin_horizon_pairs(
+        cfg.cross_validation.origin_horizon_pairs(), cfg.data.freq
+    )
+    assert [origin for origin, _ in call_origins] == _ORIGINS[:1]
+
+    with pytest.raises(ValueError, match="not origins of this call"):
+        compute_backtest_outputs(
+            cfg=cfg,
+            modeling=modeling,
+            ts_df=ts_df,
+            calendar_df=calendar_df,
+            additional_exog_df=None,
+            exog_features=_NO_EXOG,
+            return_fold_artifacts=frozenset(_ORIGINS),
+        )
 
     assert _fit_calls == []
 
