@@ -218,7 +218,8 @@ def test_the_fold_loop_produces_one_origin_per_configured_origin(
     """The fixture's own check: without it a broken fixture reads as a broken check."""
     outputs = compute_backtest_outputs(
         cfg=_cfg(_TWO_ORIGINS),
-        modeling=modeling,
+        tiering=modeling.tiering,
+        weighting=modeling.weighting,
         ts_df=ts_df,
         calendar_df=calendar_df,
         additional_exog_df=exog_file_df,
@@ -244,7 +245,8 @@ def test_only_the_configured_columns_reach_the_model(
 
     compute_backtest_outputs(
         cfg=_cfg([(7, 2)]),
-        modeling=modeling,
+        tiering=modeling.tiering,
+        weighting=modeling.weighting,
         ts_df=ts_df,
         calendar_df=calendar_df,
         additional_exog_df=exog_file_df,
@@ -263,7 +265,8 @@ def test_a_model_with_no_features_is_handed_no_frame(
     """MLForecast raises on a frame holding only the keys, so none is sent."""
     compute_backtest_outputs(
         cfg=_cfg(_TWO_ORIGINS),
-        modeling=modeling,
+        tiering=modeling.tiering,
+        weighting=modeling.weighting,
         ts_df=ts_df,
         calendar_df=calendar_df,
         additional_exog_df=exog_file_df,
@@ -308,9 +311,8 @@ def _tier_and_weight_of_a(
     """time_series_a's tier and weight at the one origin, off a real output row."""
     outputs = compute_backtest_outputs(
         cfg=_cfg([(7, 2)]),
-        modeling=_shipped_modeling().model_copy(
-            update={"tiering": tiering, "weighting": weighting}
-        ),
+        tiering=tiering,
+        weighting=weighting,
         ts_df=_falling_panel(),
         calendar_df=calendar_df,
         additional_exog_df=None,
@@ -383,7 +385,8 @@ def _run_keeping(
     """The two-origin backtest on a fake, keeping the folds named."""
     return compute_backtest_outputs(
         cfg=_cfg(_TWO_ORIGINS, fake),
-        modeling=modeling,
+        tiering=modeling.tiering,
+        weighting=modeling.weighting,
         ts_df=ts_df,
         calendar_df=calendar_df,
         additional_exog_df=None,
@@ -498,7 +501,8 @@ def test_a_selection_naming_one_origin_outside_the_call_raises_before_the_loop(
     with pytest.raises(ValueError, match="not origins of this call"):
         compute_backtest_outputs(
             cfg=cfg,
-            modeling=modeling,
+            tiering=modeling.tiering,
+            weighting=modeling.weighting,
             ts_df=ts_df,
             calendar_df=calendar_df,
             additional_exog_df=None,
@@ -529,7 +533,8 @@ def test_repeated_forecast_origins_raise_before_the_loop(
     with pytest.raises(ValueError, match="forecast origins repeat"):
         compute_backtest_outputs(
             cfg=_cfg([(7, 2), (7, 3)]),
-            modeling=modeling,
+            tiering=modeling.tiering,
+            weighting=modeling.weighting,
             ts_df=ts_df,
             calendar_df=calendar_df,
             additional_exog_df=exog_file_df,
@@ -561,7 +566,8 @@ def test_a_fold_count_disagreeing_with_the_pairs_raises_before_the_loop(
     with pytest.raises(ValueError, match="origin/horizon"):
         compute_backtest_outputs(
             cfg=_cfg(_TWO_ORIGINS),
-            modeling=modeling,
+            tiering=modeling.tiering,
+            weighting=modeling.weighting,
             ts_df=ts_df,
             calendar_df=calendar_df,
             additional_exog_df=exog_file_df,
@@ -596,7 +602,8 @@ def test_an_unmapped_fold_id_raises_instead_of_nulling_the_origin(
     with pytest.raises(ValueError, match="null forecast_origin_date"):
         compute_backtest_outputs(
             cfg=_cfg(_TWO_ORIGINS),
-            modeling=modeling,
+            tiering=modeling.tiering,
+            weighting=modeling.weighting,
             ts_df=ts_df,
             calendar_df=calendar_df,
             additional_exog_df=exog_file_df,
@@ -625,7 +632,8 @@ def test_duplicate_monthly_series_keys_raise(
     with pytest.raises(ValueError, match="duplicate key row"):
         compute_backtest_outputs(
             cfg=_cfg([(7, 2)]),
-            modeling=modeling,
+            tiering=modeling.tiering,
+            weighting=modeling.weighting,
             ts_df=ts_df,
             calendar_df=calendar_df,
             additional_exog_df=exog_file_df,
@@ -848,15 +856,15 @@ def full_outputs(
     full_cfg: BacktestConfig, full_panel: pd.DataFrame, full_calendar: pd.DataFrame
 ) -> BacktestOutputs:
     """One real backtest, shared by every structural assertion below."""
+    modeling = _shipped_modeling()
     return compute_backtest_outputs(
         cfg=full_cfg,
-        modeling=_shipped_modeling(),
+        tiering=modeling.tiering,
+        weighting=modeling.weighting,
         ts_df=full_panel,
         calendar_df=full_calendar,
         additional_exog_df=_additional_exog_over(full_panel, full_calendar),
-        exog_features=tuple(
-            _shipped_modeling().model_settings[MODEL_NAME].exog_features
-        ),
+        exog_features=tuple(modeling.model_settings[MODEL_NAME].exog_features),
     )
 
 
