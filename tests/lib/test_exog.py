@@ -283,14 +283,14 @@ def test_a_feature_in_no_frame_raises_naming_the_frames_given(
 
 
 @pytest.mark.parametrize("key", JOIN_KEYS)
-def test_a_join_key_is_a_feature_column_of_no_frame(
+def test_a_join_key_named_as_a_feature_raises(
     rectangular_panel: pd.DataFrame,
     calendar_df: pd.DataFrame,
     additional_exog_df: pd.DataFrame,
     key: str,
 ) -> None:
-    """The keys join the frames, so neither frame offers one as a feature."""
-    with pytest.raises(ValueError, match=f"'{key}', a feature column of no frame"):
+    """Keys are columns given, so a missing-feature message would mislead."""
+    with pytest.raises(ValueError, match=f"join key '{key}'"):
         build_exog_frame(
             rectangular_panel, calendar_df, additional_exog_df, exog_features=(key,)
         )
@@ -302,7 +302,11 @@ def test_a_feature_in_both_frames_raises(
     additional_exog_df: pd.DataFrame,
 ) -> None:
     """The merge renames both copies, so the name would select nothing."""
-    with pytest.raises(ValueError, match="'week_sin', a column of both frames given"):
+    with pytest.raises(
+        ValueError,
+        match=r"'week_sin', a column of both frames given "
+        r"\(calendar, additional exogenous file\)",
+    ):
         build_exog_frame(
             rectangular_panel,
             _calendar_with_week_sin(calendar_df),

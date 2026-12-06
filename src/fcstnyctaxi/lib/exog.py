@@ -29,23 +29,24 @@ def _require_each_feature_in_one_frame(
     additional_exog_df: pd.DataFrame | None,
     exog_features: tuple[str, ...],
 ) -> None:
-    """Absent, a feature is a bare KeyError; in both frames, the merge renames it."""
+    """A join key is never a feature. Absent, a feature is a bare KeyError; in both
+    frames, the merge renames it."""
     frames = {"calendar": calendar_df}
     if additional_exog_df is not None:
         frames["additional exogenous file"] = additional_exog_df
     given = ", ".join(frames)
     for name in exog_features:
-        holders = [
-            frame_name
-            for frame_name, frame in frames.items()
-            if name in frame.columns and name not in JOIN_KEYS
-        ]
-        if not holders:
+        if name in JOIN_KEYS:
+            raise ValueError(
+                f"exog_features names join key {name!r}, already the frame's key."
+            )
+        held = sum(name in frame.columns for frame in frames.values())
+        if not held:
             raise ValueError(
                 f"exog_features names {name!r}, a feature column of no frame given "
                 f"({given})."
             )
-        if len(holders) > 1:
+        if held > 1:
             raise ValueError(
                 f"exog_features names {name!r}, a column of both frames given "
                 f"({given}), whose merge would rename each copy."
@@ -112,9 +113,10 @@ def build_exog_frame(
             order.
 
     Raises:
-        ValueError: On a repeated calendar date, a feature in no frame given or in
-            both, a panel and a file that key series differently, a duplicate
-            assembled key, a changed panel row count, or a coverage gap.
+        ValueError: On a repeated calendar date, a join key named as a feature, a
+            feature in no frame given or in both, a panel and a file that key series
+            differently, a duplicate assembled key, a changed panel row count, or a
+            coverage gap.
 
     Returns:
         pd.DataFrame: Columns `unique_id`, `ds`, then `exog_features`.
