@@ -140,6 +140,8 @@ another config. In order, it:
    the named file features, dropping the file when no named feature comes from it;
 1. resolves each window's start months and origins, test first, and refuses a
    validation window that does not end before test begins;
+1. refuses a panel starting after validation's earliest origin, whose fold would have
+   nothing to train on;
 1. refuses a key in Train's layers that the backtest config would silently drop;
 1. resolves `fold_artifacts` in each window;
 1. runs the preflight;

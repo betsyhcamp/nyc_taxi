@@ -187,6 +187,28 @@ def lag_counting_fit_predict(
     return forecast
 
 
+def history_bound_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+    lags: list[int] | None = None,
+    alpha: float = 0.1,
+    depth: int = 3,
+    n_jobs: int = 1,
+) -> pd.DataFrame:
+    """Each series' last value, or, given no history, an empty forecast."""
+    if train_df.empty:
+        return pd.DataFrame(
+            {
+                "unique_id": pd.Series(dtype=object),
+                "ds": pd.Series(dtype="datetime64[ns]"),
+                "ypred": pd.Series(dtype=float),
+            }
+        )
+    return _repeat_last(train_df, horizon, freq)
+
+
 def omitting_fit_predict(
     train_df: pd.DataFrame,
     horizon: int,

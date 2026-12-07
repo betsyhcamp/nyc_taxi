@@ -475,6 +475,32 @@ def test_a_model_frequency_other_than_the_datas_is_refused(
         prepare_variant({"model.fixed_hyperparameters.freq": "W-SAT"})
 
 
+def test_a_panel_with_no_history_at_validations_first_origin_is_refused(
+    prepare_variant: PrepareVariant, study_data: Any
+) -> None:
+    """A model forecasting nothing from nothing passes, and trials skip the fold."""
+    panel = study_data.panel[study_data.panel["ds"] >= pd.Timestamp("2025-01-05")]
+    edits = _with_model("history_bound_fit_predict") | {
+        "benchmark.fit_predict_callable": "stand_in_models.history_bound_fit_predict"
+    }
+
+    with pytest.raises(
+        ValueError,
+        match=r"validation_periods' earliest origin, 2024-12-22, precedes the panel's "
+        r"first week, 2025-01-05",
+    ):
+        prepare_variant(edits, panel=panel)
+
+
+def test_a_panel_starting_at_validations_first_origin_prepares(
+    prepare_variant: PrepareVariant, study_data: Any
+) -> None:
+    """That fold trains on one week of every series present."""
+    earliest = _origins(prepare_variant({}), "validation")[0]
+
+    prepare_variant({}, panel=study_data.panel[study_data.panel["ds"] >= earliest])
+
+
 def test_a_malformed_forecast_in_a_study_backtest_is_refused_naming_its_origin(
     prepare_variant: PrepareVariant,
 ) -> None:

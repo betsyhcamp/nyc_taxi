@@ -217,6 +217,20 @@ def _require_validation_before_test(
         )
 
 
+def _require_history_at_the_first_origin(
+    panel: pd.DataFrame, pairs: dict[str, tuple[dict[str, Any], ...]]
+) -> None:
+    """Training windows only grow and validation precedes test, so the earliest
+    validation fold is the one with the least history."""
+    earliest, first_week = min(_origins(pairs["validation"])), panel["ds"].min()
+    if first_week > earliest:
+        raise ValueError(
+            f"validation_periods' earliest origin, {earliest.date()}, precedes the "
+            f"panel's first week, {first_week.date()}, so that fold has no series to "
+            "train on."
+        )
+
+
 def _hyperparameters(settings: StudyModel, sampled: dict[str, Any]) -> dict[str, Any]:
     """A block's feature arguments, fixed hyperparameters and sampled values, which
     the schema keeps disjoint."""
@@ -305,7 +319,8 @@ def prepare_study(
         ValueError: If ``resolved`` is another config's; if a named feature is a
             column of no input or of both; on a missing input column; if a window's
             months cannot be derived or its origins built; if validation does not end
-            before test begins; if Train's layers hold a key the backtest config
+            before test begins; if the panel starts after validation's earliest
+            origin; if Train's layers hold a key the backtest config
             would discard; if ``fold_artifacts`` names a date that is no origin;
             if the model fails its preflight (``run_preflight``); or if the
             benchmark's backtest fails.
@@ -343,6 +358,7 @@ def prepare_study(
             months,
             config.validation_periods.forecast_horizon_months,
         )
+    _require_history_at_the_first_origin(panel, pairs)
 
     layers = resolved.content["train_layers"]
     parts = _config_parts(
