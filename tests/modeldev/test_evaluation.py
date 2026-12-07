@@ -115,13 +115,18 @@ def test_the_shared_data_prepares_with_what_the_tests_rely_on(
     prepared = prepare_variant({})
     validation, test = _origins(prepared, "validation"), _origins(prepared, "test")
     late_start = study_data.panel.groupby("unique_id")["ds"].min().max()
+    exog = study_data.additional_exog
+    history = exog[exog["ds"] <= study_data.panel["ds"].max()]
 
     assert validation and test
     assert validation[-1] < test[0]
     assert validation[0] < late_start <= validation[-1]
     assert study_data.calendar["weeks_in_month"].nunique() > 1
     assert "feature_run_id" in study_data.panel
-    assert "week_sin" in study_data.additional_exog
+    assert "week_sin" in exog
+    assert set(zip(history["unique_id"], history["ds"], strict=True)) == set(
+        zip(study_data.panel["unique_id"], study_data.panel["ds"], strict=True)
+    )
     assert "weeks_in_month" in prepared.config.model.features.exog_features
 
 

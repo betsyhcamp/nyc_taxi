@@ -156,8 +156,9 @@ def load_variant(
 # A 4-4-5 fiscal calendar from 2023-01 to 2025-12, so weeks_in_month varies, and a
 # panel whose last complete month is 202508: two years of history before the shared
 # study's first origin, with derived windows landing later than its listed ones.
-# time_series_d starts after the first validation origin. The additional file covers
-# every series over every calendar week, as Feature publishes it.
+# time_series_d starts after the first validation origin. The additional file holds
+# the panel's keys, then every series over the weeks after the panel, as Feature
+# publishes it.
 # ================================================
 
 _MONTH_SIZES = [4, 4, 5] * 12
@@ -216,9 +217,14 @@ def _panel() -> pd.DataFrame:
 
 
 def _additional_exog(panel: pd.DataFrame) -> pd.DataFrame:
-    frame = pd.MultiIndex.from_product(
-        [panel["unique_id"].unique(), _WEEKS], names=["unique_id", "ds"]
-    ).to_frame(index=False)
+    future = pd.DataFrame({"ds": _WEEKS[_WEEKS > panel["ds"].max()]})
+    frame = pd.concat(
+        [
+            panel[["unique_id", "ds"]],
+            panel[["unique_id"]].drop_duplicates().merge(future, how="cross"),
+        ],
+        ignore_index=True,
+    )
     angle = 2 * np.pi * frame["ds"].dt.dayofyear / 365.25
     return frame.assign(
         holiday_days_in_week=0, week_sin=np.sin(angle), week_cos=np.cos(angle)
