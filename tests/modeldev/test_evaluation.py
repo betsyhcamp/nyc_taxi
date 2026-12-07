@@ -459,21 +459,24 @@ def test_a_misspelled_key_in_the_backtest_layer_is_refused(
 
 
 @pytest.mark.parametrize("policy", ["none", "last", "last_per_month", "all"])
-def test_each_fold_policy_applies_to_each_windows_own_origins(
+def test_each_fold_policy_keeps_each_windows_own_folds_on_a_record_call(
     prepare_variant: PrepareVariant, study_data: Any, policy: str
 ) -> None:
-    """Test artifacts follow the same policy as validation's."""
+    """Test artifacts follow the same policy as validation's, checked by folds kept."""
     prepared = prepare_variant({"fold_artifacts": policy})
 
     for window in ("validation", "test"):
         origins = _origins(prepared, window)
         expected = {
-            "none": None,
-            "all": "all",
-            "last": frozenset({origins[-1]}),
+            "none": set(),
+            "all": set(origins),
+            "last": {origins[-1]},
             "last_per_month": _latest_per_target_month(origins, study_data.calendar),
         }[policy]
-        assert prepared.fold_artifact_origins[window] == expected
+        kept = evaluate_configuration(
+            prepared, sampled=_SAMPLED, window=window, purpose="record"
+        ).backtest.fold_artifacts
+        assert set(kept or {}) == expected
 
 
 def test_explicit_fold_dates_go_to_the_window_holding_each(
