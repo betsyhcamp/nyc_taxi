@@ -897,3 +897,22 @@ def test_evaluations_never_refit_the_benchmark(
 
     assert after_prepare
     assert len(stand_in_models.RECEIVED) == after_prepare
+
+
+def test_every_fold_of_a_trial_receives_the_sampled_values(
+    prepare_variant: PrepareVariant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A trial scored with other values than it sampled would mislead the search."""
+    prepared = prepare_variant(_with_model("logging_fit_predict"))
+    monkeypatch.setattr(stand_in_models, "RECEIVED", [])
+
+    evaluate_configuration(
+        prepared,
+        sampled={"alpha": 0.5, "depth": 5},
+        window="validation",
+        purpose="trial",
+    )
+
+    received = stand_in_models.RECEIVED
+    assert [call["last_ds"] for call in received] == _origins(prepared, "validation")
+    assert all((call["alpha"], call["depth"]) == (0.5, 5) for call in received)
