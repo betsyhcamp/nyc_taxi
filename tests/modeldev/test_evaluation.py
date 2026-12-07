@@ -11,8 +11,17 @@ import yaml
 
 from fcstnyctaxi.lib.period_utils import derive_start_months
 from fcstnyctaxi.lib.utils import get_project_root_dir
-from modeldev._train import MalformedForecastError
-from modeldev.evaluation import PreparedStudy, _backtest, prepare_study
+from modeldev._train import (
+    GLOBAL_TIER,
+    MalformedForecastError,
+    compute_evaluate_outputs,
+)
+from modeldev.evaluation import (
+    PreparedStudy,
+    _backtest,
+    evaluate_configuration,
+    prepare_study,
+)
 from modeldev.resolved_study import ResolvedStudy, resolve_study
 from modeldev.study_config import StudyConfig
 
@@ -20,6 +29,8 @@ LoadVariant = Callable[[dict[str, Any]], StudyConfig]
 PrepareVariant = Callable[..., PreparedStudy]
 
 _SAMPLED = {"alpha": 0.1, "depth": 3}
+_RELATIVE = {"objective.metric": "wrmae_pooled", "reference_metrics": ["wape"]}
+_WEIGHTED_3_TO_1 = {"objective.horizon_weights": {"horizon_1": 3.0, "horizon_2": 1.0}}
 
 
 def _origins(prepared: PreparedStudy, window: str) -> list[pd.Timestamp]:
@@ -63,6 +74,17 @@ def _first_fold_model(prepared: PreparedStudy) -> Any:
         return_fold_artifacts="all",
     )
     return outputs.fold_artifacts[origin].model
+
+
+def _model_values(summary: pd.DataFrame, prepared: PreparedStudy) -> pd.Series:
+    """The model's global objective-metric value per horizon."""
+    config = prepared.config
+    rows = summary[
+        (summary["model"] == config.model.name)
+        & (summary["tier"] == GLOBAL_TIER)
+        & (summary["metric"] == config.objective.metric)
+    ]
+    return rows.set_index("horizon")["value"]
 
 
 def _set_layer_keys(path: Path, edits: dict[str, Any]) -> None:
@@ -510,3 +532,279 @@ def test_a_benchmark_forecast_fault_is_refused_naming_the_benchmark(
         prepare_variant(
             {"benchmark.fit_predict_callable": "stand_in_models.omitting_fit_predict"}
         )
+
+
+@pytest.mark.parametrize(
+    ("edits", "purpose", "with_benchmark"),
+    [({}, "trial", False), (_RELATIVE, "trial", True), ({}, "record", True)],
+    ids=["absolute_trial", "relative_trial", "record"],
+)
+def test_purpose_and_objective_decide_what_is_scored(
+    prepare_variant: PrepareVariant,
+    edits: dict[str, Any],
+    purpose: str,
+    with_benchmark: bool,
+) -> None:
+    """A trial scores what the optimizer needs; a record, what a leaderboard shows."""
+    prepared = prepare_variant(edits)
+    config = prepared.config
+
+    summary = evaluate_configuration(
+        prepared, sampled=_SAMPLED, window="validation", purpose=purpose
+    ).scores.summary_metrics
+
+    models = {config.model.name} | (
+        {config.benchmark.name} if with_benchmark else set()
+    )
+    metrics = {config.objective.metric} | (
+        set(config.reference_metrics) if purpose == "record" else set()
+    )
+    assert set(summary["model"]) == models
+    assert set(summary["metric"]) == metrics
+
+
+@pytest.mark.parametrize("window", ["validation", "test"])
+def test_a_record_call_keeps_exactly_its_windows_selection(
+    prepare_variant: PrepareVariant, window: str
+) -> None:
+    """Checked on the folds returned: every origin would satisfy a check of "all"."""
+    prepared = prepare_variant({})
+    selection = prepared.fold_artifact_origins[window]
+
+    evaluation = evaluate_configuration(
+        prepared, sampled=_SAMPLED, window=window, purpose="record"
+    )
+
+    assert len(selection) < len(_origins(prepared, window))
+    assert set(evaluation.backtest.fold_artifacts) == selection
+
+
+def test_a_trial_keeps_no_fold_artifacts_even_under_all(
+    prepare_variant: PrepareVariant,
+) -> None:
+    """A study of a hundred trials would hold every fold's model in memory."""
+    evaluation = evaluate_configuration(
+        prepare_variant({"fold_artifacts": "all"}),
+        sampled=_SAMPLED,
+        window="validation",
+        purpose="trial",
+    )
+
+    assert not evaluation.backtest.fold_artifacts
+
+
+@pytest.mark.parametrize(
+    ("edits", "call", "match"),
+    [
+        ({}, {"window": "holdout"}, "window 'holdout' is not one of this study's"),
+        ({"test_periods": None}, {"window": "test"}, "window 'test' is not one of"),
+        ({}, {"purpose": "final"}, "purpose must be one of"),
+        ({}, {"sampled": {"alpha": 0.1}}, r"sampled names \['alpha'\]; it must"),
+        (
+            {},
+            {"sampled": _SAMPLED | {"gamma": 1.0}},
+            r"sampled names \['alpha', 'depth', 'gamma'\]; it must",
+        ),
+    ],
+    ids=["unknown_window", "no_test_window", "unknown_purpose", "missing", "added"],
+)
+def test_a_call_no_study_runs_is_refused(
+    prepare_variant: PrepareVariant,
+    edits: dict[str, Any],
+    call: dict[str, Any],
+    match: str,
+) -> None:
+    """Refused before any fit, naming what was wrong."""
+    with pytest.raises(ValueError, match=match):
+        evaluate_configuration(
+            prepare_variant(edits),
+            **(
+                {"sampled": _SAMPLED, "window": "validation", "purpose": "trial"} | call
+            ),
+        )
+
+
+@pytest.mark.parametrize(
+    ("purpose", "from_window", "match"),
+    [
+        ("record", "validation", "covers its whole window"),
+        ("trial", "test", "not origins of the validation window"),
+    ],
+    ids=["record_call", "outside_the_window"],
+)
+def test_origins_are_refused_on_a_record_call_and_outside_the_window(
+    prepare_variant: PrepareVariant, purpose: str, from_window: str, match: str
+) -> None:
+    """A record covers its window; a trial's subset stays inside it."""
+    prepared = prepare_variant({})
+
+    with pytest.raises(ValueError, match=match):
+        evaluate_configuration(
+            prepared,
+            sampled=_SAMPLED,
+            window="validation",
+            origins=frozenset({_origins(prepared, from_window)[0]}),
+            purpose=purpose,
+        )
+
+
+def test_the_objective_weights_the_models_own_horizon_values_normalized(
+    prepare_variant: PrepareVariant,
+) -> None:
+    """Weights of 3 and 1 count as 0.75 and 0.25, and benchmark rows never count."""
+    prepared = prepare_variant(_WEIGHTED_3_TO_1)
+
+    evaluation = evaluate_configuration(
+        prepared, sampled=_SAMPLED, window="validation", purpose="record"
+    )
+
+    values = _model_values(evaluation.scores.summary_metrics, prepared)
+    assert evaluation.objective == pytest.approx(
+        0.75 * values["horizon_1"] + 0.25 * values["horizon_2"]
+    )
+    assert evaluation.objective_by_horizon == pytest.approx(values.to_dict())
+
+
+def test_two_sampled_values_give_the_objectives_of_their_own_forecasts(
+    prepare_variant: PrepareVariant,
+) -> None:
+    """Each objective matches its sampled values' forecast, scored directly."""
+    prepared = prepare_variant(_WEIGHTED_3_TO_1)
+    objectives = []
+
+    for alpha in (0.1, 0.5):
+        sampled = {"alpha": alpha, "depth": 3}
+        direct = _backtest(
+            prepared,
+            block="model",
+            sampled=sampled,
+            window="validation",
+            origins=None,
+            return_fold_artifacts=None,
+        )
+        values = _model_values(
+            compute_evaluate_outputs(
+                challenger_ms=direct.monthly_series,
+                calendar_df=prepared.calendar,
+                challenger_model=prepared.config.model.name,
+                tier_labels=tuple(prepared.tiering.tier_labels),
+                metric_names=(prepared.config.objective.metric,),
+                benchmark=None,
+            ).summary_metrics,
+            prepared,
+        )
+        objective = evaluate_configuration(
+            prepared, sampled=sampled, window="validation", purpose="trial"
+        ).objective
+        assert objective == pytest.approx(
+            0.75 * values["horizon_1"] + 0.25 * values["horizon_2"]
+        )
+        objectives.append(objective)
+
+    assert objectives[0] != objectives[1]
+
+
+def test_a_call_on_the_last_validation_month_alone_is_refused_weighting_horizon_2(
+    prepare_variant: PrepareVariant, study_data: Any
+) -> None:
+    """That month's origins reach no later month, so horizon 2 has no row."""
+    prepared = prepare_variant({})
+    origins = _origins(prepared, "validation")
+    month_of = study_data.calendar.set_index("ds")["fiscal_year_month"]
+    last_month = month_of[origins[-1] + pd.Timedelta(weeks=1)]
+
+    with pytest.raises(ValueError, match="weights horizon_2, which no origin"):
+        evaluate_configuration(
+            prepared,
+            sampled=_SAMPLED,
+            window="validation",
+            origins=frozenset(
+                origin
+                for origin in origins
+                if month_of[origin + pd.Timedelta(weeks=1)] == last_month
+            ),
+            purpose="trial",
+        )
+
+
+def test_a_horizon_whose_every_fold_is_excluded_is_refused(
+    prepare_variant: PrepareVariant, study_data: Any
+) -> None:
+    """A mean benchmark forecasts constant series exactly; WRMAE excludes each fold."""
+    prepared = prepare_variant(_RELATIVE, panel=study_data.panel.assign(y=100.0))
+
+    with pytest.raises(ValueError, match="wrmae_pooled at horizon_1 is nan"):
+        evaluate_configuration(
+            prepared, sampled=_SAMPLED, window="validation", purpose="trial"
+        )
+
+
+def test_an_infinite_horizon_value_is_refused(prepare_variant: PrepareVariant) -> None:
+    """Finite weekly forecasts can still sum to an infinite month."""
+    with pytest.raises(ValueError, match="wape at horizon_1 is inf"):
+        evaluate_configuration(
+            prepare_variant({}),
+            sampled={"alpha": 1e305, "depth": 3},
+            window="validation",
+            purpose="trial",
+        )
+
+
+def test_a_relative_trial_on_an_origin_subset_scores_the_benchmark_there(
+    prepare_variant: PrepareVariant,
+) -> None:
+    """Evaluate refuses a benchmark holding origins the model's rows lack."""
+    prepared = prepare_variant(_RELATIVE)
+    subset = frozenset(_origins(prepared, "validation")[:6])
+
+    folds = evaluate_configuration(
+        prepared, sampled=_SAMPLED, window="validation", origins=subset, purpose="trial"
+    ).scores.fold_metrics
+
+    benchmark = folds["model"] == prepared.config.benchmark.name
+    assert set(folds.loc[benchmark, "forecast_origin_date"]) == subset
+
+
+def test_per_origin_rows_describe_each_rows_target_month(
+    prepare_variant: PrepareVariant, study_data: Any
+) -> None:
+    """horizon_1 rows carry the spine's position; a later month has none actualized."""
+    prepared = prepare_variant({})
+
+    rows = evaluate_configuration(
+        prepared, sampled=_SAMPLED, window="validation", purpose="trial"
+    ).per_origin
+
+    first = rows[rows["horizon"] == "horizon_1"].set_index("forecast_origin_date")
+    later = rows[rows["horizon"] != "horizon_1"]
+    spine = prepared.origin_spine.set_index("forecast_origin_date")
+    month_weeks = study_data.calendar.groupby("fiscal_year_month")[
+        "weeks_in_month"
+    ].max()
+    assert not rows.duplicated(["forecast_origin_date", "horizon"]).any()
+    assert set(first.index) == set(_origins(prepared, "validation"))
+    for column in ("weeks_actualized", "weeks_in_month"):
+        assert (first[column] == spine.loc[first.index, column]).all()
+    assert len(later) and (later["weeks_actualized"] == 0).all()
+    assert (
+        later["weeks_in_month"] == later["predicted_fiscal_year_month"].map(month_weeks)
+    ).all()
+
+
+def test_evaluations_never_refit_the_benchmark(
+    prepare_variant: PrepareVariant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its results depend only on what preparing the study fixes."""
+    monkeypatch.setattr(stand_in_models, "RECEIVED", [])
+    prepared = prepare_variant(
+        {"benchmark.fit_predict_callable": "stand_in_models.logging_fit_predict"}
+    )
+    after_prepare = len(stand_in_models.RECEIVED)
+
+    for _ in range(2):
+        evaluate_configuration(
+            prepared, sampled=_SAMPLED, window="validation", purpose="record"
+        )
+
+    assert after_prepare
+    assert len(stand_in_models.RECEIVED) == after_prepare

@@ -61,9 +61,11 @@ def delegating_fit_predict(
     future_x_df: pd.DataFrame | None = None,
     **hyperparameters: Any,
 ) -> pd.DataFrame:
-    """Fit through ``delegating_fit``, then repeat each series' last value."""
+    """Fit through ``delegating_fit``, then forecast each series' last value times
+    ``1 + alpha``, so each ``alpha`` scores differently."""
     model = delegating_fit(train_df, freq, exog_df=future_x_df, **hyperparameters)
-    return _repeat_last(model["train_df"], horizon, freq)
+    forecast = _repeat_last(model["train_df"], horizon, freq)
+    return forecast.assign(ypred=forecast["ypred"] * (1 + model["alpha"]))
 
 
 def zero_shot_fit_predict(

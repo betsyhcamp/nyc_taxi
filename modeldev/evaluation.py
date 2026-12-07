@@ -3,15 +3,20 @@
 import copy
 import dataclasses
 import functools
+import math
 from dataclasses import dataclass
 from typing import Any, Literal
 
 import pandas as pd
 
 from modeldev._train import (
+    GLOBAL_TIER,
     JOIN_KEYS,
     PANEL_REQUIRED_COLUMNS,
+    RELATIVE_METRIC_FNS,
     BacktestOutputs,
+    Benchmark,
+    EvaluateOutputs,
     EvaluationPeriods,
     MalformedForecastError,
     Tiering,
@@ -20,6 +25,7 @@ from modeldev._train import (
     _check_no_dropped_keys,
     _deep_merge,
     compute_backtest_outputs,
+    compute_evaluate_outputs,
     derive_start_months,
     enumerate_origins,
     generate_origins_for_periods,
@@ -42,7 +48,10 @@ _CALENDAR_COLUMNS = (
 
 Block = Literal["model", "benchmark"]
 Window = Literal["validation", "test"]
+Purpose = Literal["trial", "record"]
 FoldSelection = frozenset[pd.Timestamp] | Literal["all"] | None
+
+_PURPOSES = ("trial", "record")
 
 
 @dataclass(frozen=True)
@@ -68,6 +77,19 @@ class PreparedStudy:
     fold_artifact_origins: dict[str, FoldSelection]
     origin_spine: pd.DataFrame  # enumerate_origins over the study's origins
     benchmark_monthly_series: dict[str, pd.DataFrame]
+
+
+@dataclass(frozen=True)
+class Evaluation:
+    """One configuration's backtest and scores, and its objective."""
+
+    backtest: BacktestOutputs  # weekly MAE in .metrics; fold artifacts on record calls
+    scores: EvaluateOutputs  # with the benchmark's rows when it was scored
+    objective: float
+    objective_by_horizon: dict[str, float]
+    # forecast_origin_date, horizon, predicted_fiscal_year_month, value,
+    # weeks_actualized, weeks_in_month
+    per_origin: pd.DataFrame
 
 
 def _require_the_resolved_pair(config: StudyConfig, resolved: ResolvedStudy) -> None:
@@ -446,3 +468,161 @@ def _backtest(
         raise MalformedForecastError(
             f"{block}.fit_predict_callable {settings.fit_predict_callable!r}: {error}"
         ) from error
+
+
+def _require_a_call(
+    prepared: PreparedStudy,
+    sampled: dict[str, Any],
+    window: str,
+    origins: frozenset[pd.Timestamp] | None,
+    purpose: str,
+) -> None:
+    """Refuse a call no study runs, before any fit."""
+    if window not in prepared.pairs:
+        raise ValueError(
+            f"window {window!r} is not one of this study's, {list(prepared.pairs)}."
+        )
+    if purpose not in _PURPOSES:
+        raise ValueError(f"purpose must be one of {list(_PURPOSES)}, got {purpose!r}.")
+    if purpose == "record" and origins is not None:
+        raise ValueError("A record call covers its whole window; pass origins=None.")
+    searched = prepared.config.search_space
+    if set(sampled) != set(searched):
+        raise ValueError(
+            f"sampled names {sorted(sampled)}; it must name exactly the search "
+            f"space's parameters, {sorted(searched)}."
+        )
+
+
+def _objective(
+    summary: pd.DataFrame, model: str, metric: str, weights: dict[str, float]
+) -> tuple[float, dict[str, float]]:
+    """The weighted sum of the model's global value at each weighted horizon, and every
+    horizon's value; summary rows already average each horizon over its origins."""
+    rows = summary[
+        (summary["model"] == model)
+        & (summary["tier"] == GLOBAL_TIER)
+        & (summary["metric"] == metric)
+    ]
+    by_horizon = dict(zip(rows["horizon"], rows["value"].astype(float), strict=True))
+    for horizon in weights:
+        if horizon not in by_horizon:
+            raise ValueError(
+                f"objective.horizon_weights weights {horizon}, which no origin of this "
+                "call reaches, so the objective is undefined."
+            )
+        if not math.isfinite(by_horizon[horizon]):
+            raise ValueError(
+                f"{metric} at {horizon} is {by_horizon[horizon]}, so the objective is "
+                "undefined; NaN means every fold was excluded."
+            )
+    return sum(by_horizon[h] * weight for h, weight in weights.items()), by_horizon
+
+
+def _per_origin(
+    fold_metrics: pd.DataFrame,
+    model: str,
+    metric: str,
+    spine: pd.DataFrame,
+    calendar: pd.DataFrame,
+) -> pd.DataFrame:
+    """The model's global value per origin and horizon. ``weeks_actualized`` describes
+    the row's target month: the spine's on ``horizon_1``, 0 later."""
+    rows = fold_metrics.loc[
+        (fold_metrics["model"] == model)
+        & (fold_metrics["tier"] == GLOBAL_TIER)
+        & (fold_metrics["metric"] == metric),
+        ["forecast_origin_date", "horizon", "predicted_fiscal_year_month", "value"],
+    ].reset_index(drop=True)
+    at_origin = spine.set_index("forecast_origin_date")
+    # One row per month: the weekly calendar holds a month once per week.
+    month_weeks = calendar.drop_duplicates("fiscal_year_month").set_index(
+        "fiscal_year_month"
+    )["weeks_in_month"]
+    first = rows["horizon"] == "horizon_1"
+    origin = rows["forecast_origin_date"]
+    return rows.assign(
+        weeks_actualized=origin.map(at_origin["weeks_actualized"]).where(first, 0),
+        weeks_in_month=origin.map(at_origin["weeks_in_month"]).where(
+            first, rows["predicted_fiscal_year_month"].map(month_weeks)
+        ),
+    )
+
+
+def evaluate_configuration(
+    prepared: PreparedStudy,
+    *,
+    sampled: dict[str, Any],
+    window: Window,
+    origins: frozenset[pd.Timestamp] | None = None,
+    purpose: Purpose,
+) -> Evaluation:
+    """Backtest one configuration of the model on a window, and score it.
+
+    ``purpose`` decides what is scored and kept. A trial scores the objective, against
+    the benchmark only when the objective is relative, and keeps no fold artifacts. A
+    record call covers the whole window, scores the objective and the reference
+    metrics against the benchmark, and keeps the window's fold selection.
+
+    Args:
+        prepared: ``prepare_study``'s result.
+        sampled: A value for each search space parameter, and nothing else.
+        window: ``"validation"``, or ``"test"`` when the study has a test window.
+        origins: For a trial, a subset of the window's origins as ``pd.Timestamp``;
+            None for the whole window.
+        purpose: ``"trial"`` or ``"record"``.
+
+    Raises:
+        ValueError: On an unknown window or purpose; on ``origins`` with a record
+            call; if ``sampled`` names other than the search space's parameters; on
+            an empty subset or an origin outside the window; if the backtest fails,
+            a malformed forecast included; or if a weighted horizon has no row or a
+            non-finite value.
+
+    Returns:
+        Evaluation: The backtest, its scores, the objective and the per-origin rows.
+    """
+    _require_a_call(prepared, sampled, window, origins, purpose)
+    config = prepared.config
+    record = purpose == "record"
+    backtest = _backtest(
+        prepared,
+        block="model",
+        sampled=sampled,
+        window=window,
+        origins=origins,
+        return_fold_artifacts=prepared.fold_artifact_origins[window]
+        if record
+        else None,
+    )
+    metric = config.objective.metric
+    benchmark = None
+    if record or metric in RELATIVE_METRIC_FNS:
+        series = prepared.benchmark_monthly_series[window]
+        if origins is not None:
+            series = series[series["forecast_origin_date"].isin(list(origins))]
+        benchmark = Benchmark(series, config.benchmark.name)
+    scores = compute_evaluate_outputs(
+        challenger_ms=backtest.monthly_series,
+        calendar_df=prepared.calendar,
+        challenger_model=config.model.name,
+        tier_labels=tuple(prepared.tiering.tier_labels),
+        metric_names=(metric, *config.reference_metrics) if record else (metric,),
+        benchmark=benchmark,
+    )
+    objective, by_horizon = _objective(
+        scores.summary_metrics, config.model.name, metric, prepared.horizon_weights
+    )
+    return Evaluation(
+        backtest=backtest,
+        scores=scores,
+        objective=objective,
+        objective_by_horizon=by_horizon,
+        per_origin=_per_origin(
+            scores.fold_metrics,
+            config.model.name,
+            metric,
+            prepared.origin_spine,
+            prepared.calendar,
+        ),
+    )

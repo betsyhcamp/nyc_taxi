@@ -42,8 +42,9 @@ name any input column as a feature, and Train only the columns of Feature's cont
 so a feature the model was chosen with joins that contract when the model moves.
 
 No per-model tests are required while a model lives in `pipeline/`. The study
-harness will run it at every study start; its model tests are written when it moves
-to `src/`.
+harness preflights it at every study start; its model tests are written when it moves
+to `src/`. A study refuses a forecast missing any training series' week; a model that
+cannot forecast some series carries its own fallback in its wrapper.
 
 ## Why the repo root
 

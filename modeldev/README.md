@@ -6,7 +6,9 @@ it lives in one study config file, which is checked completely before the first 
 then resolved and hashed so a resumed study provably runs what it started with.
 
 `study_config.py` holds the file's schema and loader; `resolved_study.py` its resolved
-form and hash. Running a study is not built yet.
+form and hash; `evaluation.py` prepares a study and evaluates one configuration;
+`preflight.py` checks the model first. Reading inputs, writing records and searching
+are not built yet.
 
 ## Where things live
 
@@ -123,3 +125,61 @@ apart; infinities and NaN are recorded as `Infinity` and `NaN`.
 
 A schema change that adds a defaulted field changes every hash, so a study in progress
 refuses to resume after that upgrade: finish it first, or start a new study.
+
+## Preparing a study and evaluating a configuration
+
+`prepare_study(config, resolved, panel, calendar, additional_exog)` fixes everything a
+study holds constant, in a frozen `PreparedStudy`. It takes Train's settings from
+`resolved` alone, so what runs is what was hashed, and refuses a resolved study of
+another config. In order, it:
+
+1. refuses a named feature that is a column of no input or of both, listing each
+   input's columns;
+1. trims the panel to `unique_id`, `ds` and `y`, the calendar to its five structural
+   columns and the named calendar features, and the additional file to its keys and
+   the named file features, dropping the file when no named feature comes from it;
+1. resolves each window's start months and origins, test first, and refuses a
+   validation window that does not end before test begins;
+1. refuses a key in Train's layers that the backtest config would silently drop;
+1. resolves `fold_artifacts` in each window;
+1. runs the preflight;
+1. backtests the benchmark once on each window, since its results depend on nothing a
+   trial changes.
+
+**The preflight** runs the model on the whole panel at validation's earliest origin,
+each searched parameter at its `low`, so a model that cannot run fails before the
+benchmark is fitted. With a declared fit, it records what the fit receives and refuses
+a wrapper that never calls it, or hands it other hyperparameters than the study
+resolved, compared as JSON so `True` and `1.0` differ from `1`. The wrapper must call
+the fit through its module global. With a declared save callable, it saves the fold's
+model into an empty temporary directory, whatever `fold_artifacts` says, and refuses a
+save that writes nothing.
+
+`evaluate_configuration(prepared, sampled=..., window=..., origins=..., purpose=...)`
+backtests the model with `sampled`, which names exactly the search space's parameters,
+and scores it. The caller fixes `purpose`; no study sets it:
+
+| `purpose` | scores                                | against the benchmark          | keeps fold artifacts                    |
+| --------- | ------------------------------------- | ------------------------------ | --------------------------------------- |
+| `trial`   | the objective                         | when the objective is relative | none                                    |
+| `record`  | the objective and `reference_metrics` | always                         | the window's `fold_artifacts` selection |
+
+A record call covers its whole window; a trial may name a subset of the window's
+origins. The objective sums each weighted horizon's mean over origins, from evaluate's
+summary rows, times its normalized weight; a call whose origins never reach a weighted
+horizon, or whose value there is not finite, is refused. `per_origin` holds one row per
+origin and horizon, its `weeks_actualized` and `weeks_in_month` describing that row's
+target month.
+
+**Every fold's forecast is checked.** Each series with training rows owes exactly one
+finite forecast for each week of the horizon after the origin, from the model and the
+benchmark alike, since the monthly rollup would score a missing or non-finite week as
+zero. Missing, extra, repeated or non-finite weeks raise `MalformedForecastError`,
+naming the block and the origin. A model that cannot forecast some series carries its
+own fallback in its wrapper. A series whose actuals stop before an origin fails too:
+MLForecast and StatsForecast forecast it from its own last week, which the check
+refuses.
+
+**One adapter.** Every `fcstnyctaxi` name `modeldev` uses comes through `_train.py`,
+and a test refuses any other `modeldev` module importing `fcstnyctaxi`, so a move to
+its own package starts from one file.
