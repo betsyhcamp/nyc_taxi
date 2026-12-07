@@ -307,6 +307,18 @@ def test_a_study_tiers_and_scores_with_the_resolved_studys_tier_labels(
     assert set(labels) <= set(scored["tier"])
 
 
+def test_a_benchmark_receives_its_own_features(
+    prepare_variant: PrepareVariant,
+) -> None:
+    """Handed the model's features, or none, it would be another benchmark."""
+    prepare_variant(
+        {
+            "benchmark.fit_predict_callable": "stand_in_models.workday_fit_predict",
+            "benchmark.features.exog_features": ["count_workdays"],
+        }
+    )
+
+
 def test_a_study_weights_series_with_the_resolved_studys_weighting(
     load_variant: LoadVariant, study_data: Any, config_dir: Path
 ) -> None:

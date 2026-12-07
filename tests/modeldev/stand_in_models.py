@@ -163,6 +163,20 @@ def withholding_mean_fit_predict(
     return _hold(mean_fit(train_df, freq, exog_df=future_x_df), horizon, freq)
 
 
+def workday_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """``mean_fit_predict``, raising unless handed exactly the ``count_workdays``
+    feature."""
+    columns = None if future_x_df is None else sorted(future_x_df.columns)
+    if columns != ["count_workdays", "ds", "unique_id"]:
+        raise ValueError(f"handed exogenous columns {columns}")
+    return mean_fit_predict(train_df, horizon, freq)
+
+
 def threaded_mean_fit_predict(
     train_df: pd.DataFrame,
     horizon: int,
