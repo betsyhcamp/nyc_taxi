@@ -565,12 +565,11 @@ def _per_origin(
         "fiscal_year_month"
     )["weeks_in_month"]
     first = rows["horizon"] == "horizon_1"
-    origin = rows["forecast_origin_date"]
     return rows.assign(
-        weeks_actualized=origin.map(at_origin["weeks_actualized"]).where(first, 0),
-        weeks_in_month=origin.map(at_origin["weeks_in_month"]).where(
-            first, rows["predicted_fiscal_year_month"].map(month_weeks)
-        ),
+        weeks_actualized=rows["forecast_origin_date"]
+        .map(at_origin["weeks_actualized"])
+        .where(first, 0),
+        weeks_in_month=rows["predicted_fiscal_year_month"].map(month_weeks),
     )
 
 
