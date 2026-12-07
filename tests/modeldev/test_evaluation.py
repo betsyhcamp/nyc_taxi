@@ -161,6 +161,27 @@ def test_a_config_holding_nan_prepares_against_its_own_resolved_study(
     _prepare(load_variant(edits), resolved, study_data)
 
 
+def test_editing_the_config_or_resolved_study_after_preparing_changes_nothing(
+    load_variant: LoadVariant, study_data: Any
+) -> None:
+    """The prepared study must run what was prepared, whatever its caller does next."""
+    config = load_variant(_with_model("recording_fit_predict"))
+    resolved = resolve_study(config, _REPO_CONFIG)
+    prepared = _prepare(config, resolved, study_data)
+
+    def _run() -> tuple[list[int], float]:
+        objective = evaluate_configuration(
+            prepared, sampled=_SAMPLED, window="validation", purpose="trial"
+        ).objective
+        return _first_fold_model(prepared)["lags"], objective
+
+    before = _run()
+    config.model.features.model_extra["lags"].append(9)
+    resolved.content["objective"]["horizon_weights"]["horizon_2"] = 0.0
+
+    assert _run() == before
+
+
 @pytest.mark.parametrize("block", ["model", "benchmark"])
 def test_a_feature_in_no_input_is_refused_naming_the_field_and_each_inputs_columns(
     prepare_variant: PrepareVariant, study_data: Any, block: str

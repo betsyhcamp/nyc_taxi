@@ -1,5 +1,6 @@
 """Prepare a study's inputs once, then backtest configurations against them."""
 
+import copy
 import dataclasses
 import functools
 import math
@@ -91,11 +92,9 @@ class Evaluation:
     per_origin: pd.DataFrame
 
 
-def _require_the_resolved_pair(config: StudyConfig, resolved: ResolvedStudy) -> None:
+def _require_the_resolved_pair(config: StudyConfig, study: dict[str, Any]) -> None:
     """Canonical JSON, as the hash: ``==`` on two dumps fails for equal ``NaN``s."""
-    if canonical_json(resolved.content["study"]) != canonical_json(
-        study_content(config)
-    ):
+    if canonical_json(study) != canonical_json(study_content(config)):
         raise ValueError(
             "resolved.content['study'] is not this study config's: resolve the "
             "config being prepared."
@@ -328,7 +327,10 @@ def prepare_study(
     Returns:
         PreparedStudy: The trimmed inputs and the study's fixed choices.
     """
-    _require_the_resolved_pair(config, resolved)
+    # Copies, so a caller editing either later cannot change what the study runs.
+    config = config.model_copy(deep=True)
+    content = copy.deepcopy(resolved.content)
+    _require_the_resolved_pair(config, content["study"])
     _require_features_present(config, calendar, additional_exog)
     panel, calendar, additional_exog = _trimmed_inputs(
         config, panel, calendar, additional_exog
@@ -360,7 +362,7 @@ def prepare_study(
         )
     _require_history_at_the_first_origin(panel, pairs)
 
-    layers = resolved.content["train_layers"]
+    layers = content["train_layers"]
     parts = _config_parts(
         layers["data"],
         layers["backtest"],
@@ -388,7 +390,7 @@ def prepare_study(
         backtest_layer=layers["backtest"],
         tiering=Tiering.model_validate(layers["tiering"]),
         weighting=Weighting.model_validate(layers["weighting"]),
-        horizon_weights=resolved.content["objective"]["horizon_weights"],
+        horizon_weights=content["objective"]["horizon_weights"],
         panel=panel,
         calendar=calendar,
         additional_exog=additional_exog,
