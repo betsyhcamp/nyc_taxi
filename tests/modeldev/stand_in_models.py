@@ -4,10 +4,14 @@ Resolved as the top-level module ``stand_in_models``: tests have no ``__init__.p
 so pytest imports each test directory's modules by their bare names.
 """
 
+import functools
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
+
+RECEIVED: list[dict[str, Any]] = []
+"""What each ``logging_fit_predict`` call received; a test resets it."""
 
 
 def _hold(levels: pd.DataFrame, horizon: int, freq: str) -> pd.DataFrame:
@@ -175,6 +179,94 @@ def omitting_fit_predict(
     """Each series' last value, less every row of the first series."""
     forecast = _repeat_last(train_df, horizon, freq)
     return forecast[forecast["unique_id"] != forecast["unique_id"].iloc[0]]
+
+
+def model_returning_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+    **hyperparameters: Any,
+) -> tuple[pd.DataFrame, None, dict[str, Any]]:
+    """``delegating_fit_predict``, returning ``delegating_fit``'s model too."""
+    model = delegating_fit(train_df, freq, exog_df=future_x_df, **hyperparameters)
+    return _repeat_last(train_df, horizon, freq), None, model
+
+
+def withholding_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+    **hyperparameters: Any,
+) -> pd.DataFrame:
+    """Calls ``delegating_fit`` without the hyperparameters, so it runs its defaults."""
+    delegating_fit(train_df, freq, exog_df=future_x_df)
+    return _repeat_last(train_df, horizon, freq)
+
+
+def hardcoding_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+    **hyperparameters: Any,
+) -> pd.DataFrame:
+    """Calls ``delegating_fit`` with ``n_jobs=True`` hardcoded over the study's."""
+    delegating_fit(
+        train_df, freq, exog_df=future_x_df, **hyperparameters | {"n_jobs": True}
+    )
+    return _repeat_last(train_df, horizon, freq)
+
+
+def fit_skipping_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+    **hyperparameters: Any,
+) -> pd.DataFrame:
+    """A valid forecast that never calls ``delegating_fit``."""
+    return _repeat_last(train_df, horizon, freq)
+
+
+@functools.wraps(delegating_fit)
+def namesake_fit(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    """Named ``delegating_fit`` by ``functools.wraps``, as another module's fit of that
+    name would be, while this module's ``delegating_fit`` is another function."""
+    return delegating_fit(*args, **kwargs)
+
+
+def empty_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+    **hyperparameters: Any,
+) -> pd.DataFrame:
+    """A forecast with no rows."""
+    return _repeat_last(train_df, horizon, freq).iloc[:0]
+
+
+def logging_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+    lags: list[int] | None = None,
+    alpha: float = 0.1,
+    depth: int = 3,
+    n_jobs: int = 1,
+) -> pd.DataFrame:
+    """Each series' last value, logging the tunables and the last training week in
+    ``RECEIVED``."""
+    RECEIVED.append({"alpha": alpha, "depth": depth, "last_ds": train_df["ds"].max()})
+    return _repeat_last(train_df, horizon, freq)
+
+
+def save_one_file(model_obj: Any, model_dir: Path) -> None:
+    """A save callable writing the model's keys to one file."""
+    (model_dir / "model.txt").write_text(repr(sorted(model_obj)))
 
 
 def save_nothing(model_obj: Any, model_dir: Path) -> None:

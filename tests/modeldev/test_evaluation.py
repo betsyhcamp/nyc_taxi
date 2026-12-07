@@ -443,21 +443,18 @@ def test_a_model_frequency_other_than_the_datas_is_refused(
     prepare_variant: PrepareVariant,
 ) -> None:
     """The model would be fit at a frequency the panel does not carry."""
-    prepared = prepare_variant({"model.fixed_hyperparameters.freq": "W-SAT"})
-
     with pytest.raises(ValueError, match="model.hyperparameters.freq is 'W-SAT'"):
-        _first_fold_model(prepared)
+        prepare_variant({"model.fixed_hyperparameters.freq": "W-SAT"})
 
 
 def test_a_malformed_forecast_in_a_study_backtest_is_refused_naming_its_origin(
     prepare_variant: PrepareVariant,
 ) -> None:
     """The monthly rollup would score the omitted series as zero."""
-    prepared = prepare_variant(_with_model("omitting_fit_predict"))
-    origin = _origins(prepared, "validation")[0]
+    origin = _origins(prepare_variant({}), "validation")[0]
 
     with pytest.raises(MalformedForecastError, match=f"origin {origin.date()}"):
-        _first_fold_model(prepared)
+        prepare_variant(_with_model("omitting_fit_predict"))
 
 
 def test_a_model_editing_its_lags_leaves_the_next_calls_lags_unchanged(

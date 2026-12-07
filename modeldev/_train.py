@@ -7,6 +7,7 @@ from fcstnyctaxi.core.train.backtest_impl import (
     MalformedForecastError,
     compute_backtest_outputs,
 )
+from fcstnyctaxi.core.train.final_fit_impl import _require_written_model
 from fcstnyctaxi.lib.column_checks import trim_to_allowlist
 from fcstnyctaxi.lib.config.bindings import train_modeling_bindings
 from fcstnyctaxi.lib.config.composition import (
@@ -57,6 +58,7 @@ __all__ = [
     "_check_no_dropped_keys",
     "_deep_merge",
     "_load_config_file",
+    "_require_written_model",
     "compose_config",
     "compute_backtest_outputs",
     "derive_start_months",

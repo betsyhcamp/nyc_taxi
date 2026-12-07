@@ -193,6 +193,12 @@ def _require_validation_before_test(
         )
 
 
+def _hyperparameters(settings: StudyModel, sampled: dict[str, Any]) -> dict[str, Any]:
+    """A block's feature arguments, fixed hyperparameters and sampled values, which
+    the schema keeps disjoint."""
+    return {**settings.features.arguments, **settings.fixed_hyperparameters, **sampled}
+
+
 def _config_parts(
     data_layer: dict[str, Any],
     backtest_layer: dict[str, Any],
@@ -258,7 +264,7 @@ def prepare_study(
     additional_exog: pd.DataFrame | None,
 ) -> PreparedStudy:
     """Check and trim a study's inputs, and resolve everything it fixes before the
-    first fit: its windows, origins and fold selections.
+    first fit: its windows, origins and fold selections. Then preflight the model.
 
     Train's settings come from ``resolved`` alone, so what runs is what was hashed.
 
@@ -275,7 +281,8 @@ def prepare_study(
             column of no input or of both; on a missing input column; if a window's
             months cannot be derived or its origins built; if validation does not end
             before test begins; if Train's layers hold a key the backtest config
-            would discard; or if ``fold_artifacts`` names a date that is no origin.
+            would discard; if ``fold_artifacts`` names a date that is no origin;
+            or if the model fails its preflight (``run_preflight``).
 
     Returns:
         PreparedStudy: The trimmed inputs and the study's fixed choices.
@@ -316,7 +323,7 @@ def prepare_study(
         layers["data"],
         layers["backtest"],
         config.model.fit_predict_callable,
-        {**config.model.features.arguments, **config.model.fixed_hyperparameters},
+        _hyperparameters(config.model, {}),
         list(pairs["validation"]),
     )
     _check_no_dropped_keys(
@@ -333,7 +340,7 @@ def prepare_study(
         )
     ].reset_index(drop=True)
 
-    return PreparedStudy(
+    prepared = PreparedStudy(
         config=config,
         data_layer=layers["data"],
         backtest_layer=layers["backtest"],
@@ -350,6 +357,11 @@ def prepare_study(
         ),
         origin_spine=spine,
     )
+    # Imported here: preflight imports _backtest from this module.
+    from modeldev.preflight import run_preflight
+
+    run_preflight(prepared)
+    return prepared
 
 
 def _narrowed_pairs(
@@ -386,13 +398,7 @@ def _backtest(
     Copies the hyperparameters: ``merge_configs`` hands the model the config's own."""
     settings: StudyModel = getattr(prepared.config, block)
     pairs = _narrowed_pairs(prepared.pairs[window], window, origins)
-    hyperparameters = copy.deepcopy(
-        {
-            **settings.features.arguments,
-            **settings.fixed_hyperparameters,
-            **sampled,
-        }
-    )
+    hyperparameters = copy.deepcopy(_hyperparameters(settings, sampled))
     cfg = merge_configs(
         *_config_parts(
             prepared.data_layer,
