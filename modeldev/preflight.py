@@ -1,4 +1,4 @@
-"""Check a study's model on one fold before the study fits anything else."""
+"""Check what a study relies on: its model on one fold, a declared benchmark fit."""
 
 import inspect
 import sys
@@ -11,9 +11,15 @@ from typing import Any
 from tsbricks.runner import dynamic_import
 
 from modeldev._train import BacktestOutputs, _require_written_model
-from modeldev.evaluation import PreparedStudy, _backtest, _hyperparameters, _origins
+from modeldev.evaluation import (
+    Block,
+    PreparedStudy,
+    _backtest,
+    _hyperparameters,
+    _origins,
+)
 from modeldev.resolved_study import canonical_json
-from modeldev.study_config import _DATA_PARAMETERS
+from modeldev.study_config import _DATA_PARAMETERS, StudyModel
 
 
 @dataclass(frozen=True)
@@ -32,7 +38,7 @@ def _snapshot(value: Any) -> str | _NotJson:
 
 
 def _recorded_run(
-    run: Callable[[], BacktestOutputs], wrapper_path: str, fit_path: str
+    run: Callable[[], BacktestOutputs], block: Block, wrapper_path: str, fit_path: str
 ) -> tuple[BacktestOutputs, list[dict[str, str | _NotJson]]]:
     """``run``, with the declared fit replaced in the wrapper's module by a recorder
     snapshotting the hyperparameters it receives, with no defaults applied."""
@@ -42,9 +48,9 @@ def _recorded_run(
     # the declared fit where trials call the wrapper's own.
     if getattr(module, name, None) is not fit:
         raise ValueError(
-            f"The module of model.fit_predict_callable {wrapper_path!r} does not bind "
-            f"{name!r} to model.fit_callable {fit_path!r}, so the preflight cannot see "
-            "what the wrapper hands its fit."
+            f"The module of {block}.fit_predict_callable {wrapper_path!r} does not "
+            f"bind {name!r} to {block}.fit_callable {fit_path!r}, so the preflight "
+            "cannot see what the wrapper hands its fit."
         )
     signature = inspect.signature(fit)
     received: list[dict[str, str | _NotJson]] = []
@@ -73,14 +79,15 @@ def _recorded_run(
 def _require_the_fit_received(
     received: list[dict[str, str | _NotJson]],
     expected: dict[str, Any],
+    block: Block,
     wrapper_path: str,
     fit_path: str,
 ) -> None:
     """Compared as canonical JSON, where ``True`` and ``1.0`` differ from ``1``."""
     if not received:
         raise ValueError(
-            f"model.fit_predict_callable {wrapper_path!r} never called "
-            f"model.fit_callable {fit_path!r} through its module global, so no study "
+            f"{block}.fit_predict_callable {wrapper_path!r} never called "
+            f"{block}.fit_callable {fit_path!r} through its module global, so no study "
             "hyperparameter is known to reach the fit."
         )
     wanted = {key: canonical_json(value) for key, value in expected.items()}
@@ -88,7 +95,7 @@ def _require_the_fit_received(
         for key, value in arguments.items():
             if isinstance(value, _NotJson):
                 raise ValueError(
-                    f"model.fit_callable {fit_path!r} received {key!r} of type "
+                    f"{block}.fit_callable {fit_path!r} received {key!r} of type "
                     f"{value.type_name}, which canonical JSON cannot write; pass on "
                     "the plain Python value the study gives."
                 )
@@ -99,12 +106,35 @@ def _require_the_fit_received(
                 if arguments[key] != wanted[key]
             ]
             raise ValueError(
-                f"model.fit_callable {fit_path!r} received other hyperparameters than "
-                f"the study's: missing {sorted(expected.keys() - arguments.keys())}, "
-                f"added {sorted(arguments.keys() - expected.keys())}, changed "
-                f"{changed}. model.fit_predict_callable {wrapper_path!r} must pass on "
-                "exactly what it is given."
+                f"{block}.fit_callable {fit_path!r} received other hyperparameters "
+                f"than the study's: missing "
+                f"{sorted(expected.keys() - arguments.keys())}, added "
+                f"{sorted(arguments.keys() - expected.keys())}, changed {changed}. "
+                f"{block}.fit_predict_callable {wrapper_path!r} must pass on exactly "
+                "what it is given."
             )
+
+
+def _run_checking_the_fit(
+    run: Callable[[], BacktestOutputs],
+    block: Block,
+    settings: StudyModel,
+    expected: dict[str, Any],
+) -> BacktestOutputs:
+    """``run``; with a declared fit, every call must receive exactly ``expected``."""
+    if settings.fit_callable is None:
+        return run()
+    outputs, received = _recorded_run(
+        run, block, settings.fit_predict_callable, settings.fit_callable
+    )
+    _require_the_fit_received(
+        received,
+        expected,
+        block,
+        settings.fit_predict_callable,
+        settings.fit_callable,
+    )
+    return outputs
 
 
 def _require_a_saved_model(model_obj: Any, save_path: str) -> None:
@@ -152,19 +182,45 @@ def run_preflight(prepared: PreparedStudy) -> None:
             return_fold_artifacts="all" if model.save_callable else None,
         )
 
-    if model.fit_callable is None:
-        outputs = _run()
-    else:
-        outputs, received = _recorded_run(
-            _run, model.fit_predict_callable, model.fit_callable
-        )
-        _require_the_fit_received(
-            received,
-            _hyperparameters(model, sampled),
-            model.fit_predict_callable,
-            model.fit_callable,
-        )
+    outputs = _run_checking_the_fit(
+        _run, "model", model, _hyperparameters(model, sampled)
+    )
     if model.save_callable is not None:
         _require_a_saved_model(
             outputs.fold_artifacts[origin].model, model.save_callable
         )
+
+
+def backtest_the_benchmark_on_validation(prepared: PreparedStudy) -> BacktestOutputs:
+    """Backtest the benchmark on the validation window, checking a declared fit.
+
+    With ``benchmark.fit_callable`` declared, the fit must be called at least once,
+    and every call must receive exactly the benchmark's settings. Which folds called
+    it is not checked.
+
+    Args:
+        prepared: The study, prepared up to its fold selections.
+
+    Raises:
+        ValueError: If the backtest fails, a malformed forecast included; or if the
+            wrapper does not call its declared fit through its module global, or the
+            fit receives other settings.
+
+    Returns:
+        BacktestOutputs: The benchmark's validation backtest.
+    """
+    benchmark = prepared.config.benchmark
+
+    def _run() -> BacktestOutputs:
+        return _backtest(
+            prepared,
+            block="benchmark",
+            sampled={},
+            window="validation",
+            origins=None,
+            return_fold_artifacts=None,
+        )
+
+    return _run_checking_the_fit(
+        _run, "benchmark", benchmark, _hyperparameters(benchmark, {})
+    )

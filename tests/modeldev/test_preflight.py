@@ -24,6 +24,58 @@ def _saving(save_name: str) -> dict[str, Any]:
     }
 
 
+def _benchmark_pair(wrapper: str) -> dict[str, Any]:
+    """Edits naming a benchmark wrapper of ``mean_fit``, its ``alpha`` fixed at 0.9."""
+    return {
+        "benchmark.fit_predict_callable": f"stand_in_models.{wrapper}",
+        "benchmark.fit_callable": "stand_in_models.mean_fit",
+        "benchmark.fixed_hyperparameters.alpha": 0.9,
+    }
+
+
+def test_a_benchmark_wrapper_withholding_its_settings_is_refused_before_test(
+    prepare_variant: PrepareVariant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every comparison would be against the fit's defaults, not the benchmark's."""
+    monkeypatch.setattr(stand_in_models, "RECEIVED", [])
+    first_test = min(
+        pd.Timestamp(p["origin"]) for p in prepare_variant({}).pairs["test"]
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=r"^benchmark\.fit_callable 'stand_in_models\.mean_fit' received other "
+        r"hyperparameters than the study's: missing \['alpha'\]",
+    ):
+        prepare_variant(_benchmark_pair("withholding_mean_fit_predict"))
+
+    assert stand_in_models.RECEIVED
+    assert all(call["last_ds"] < first_test for call in stand_in_models.RECEIVED)
+
+
+def test_a_delegating_benchmark_pair_prepares(prepare_variant: PrepareVariant) -> None:
+    """Its fit receives exactly the benchmark's settings on every call."""
+    prepare_variant(_benchmark_pair("delegating_mean_fit_predict"))
+
+
+def test_the_benchmark_fits_each_validation_origin_then_each_test_origin(
+    prepare_variant: PrepareVariant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Validation first, so a benchmark refusing its settings fails before test fits."""
+    monkeypatch.setattr(stand_in_models, "RECEIVED", [])
+
+    prepared = prepare_variant(
+        {"benchmark.fit_predict_callable": "stand_in_models.logging_fit_predict"}
+    )
+
+    expected = [
+        origin
+        for window in ("validation", "test")
+        for origin in sorted(pd.Timestamp(p["origin"]) for p in prepared.pairs[window])
+    ]
+    assert [call["last_ds"] for call in stand_in_models.RECEIVED] == expected
+
+
 def test_a_delegating_pair_with_a_writing_save_callable_passes(
     prepare_variant: PrepareVariant,
 ) -> None:

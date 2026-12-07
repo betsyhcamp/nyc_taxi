@@ -75,6 +75,9 @@ model's are, `n_jobs` included, from its own `features` and `fixed_hyperparamete
 since it has no search space. It declares no `save_callable`, since a benchmark's
 models are never saved. Its `name` differs from `model.name`, since one name in both
 roles would label two forecasts as one; compare a model with itself under two names.
+With a declared `fit_callable`, its validation backtest is recorded as the preflight
+records the model's fit: the fit must be called, and every call must receive exactly
+the benchmark's settings. Which folds called it is not checked.
 
 **`freq` is a fixed hyperparameter** because tsbricks hands a callable only its
 hyperparameters, `predict_params` and `future_x_df`. `freq` and `lags`, like `n_jobs`,
@@ -145,17 +148,17 @@ another config. In order, it:
 1. refuses a key in Train's layers that the backtest config would silently drop;
 1. resolves `fold_artifacts` in each window;
 1. runs the preflight;
-1. backtests the benchmark once on each window, since its results depend on nothing a
-   trial changes.
+1. backtests the benchmark once on each window, validation first, since its results
+   depend on nothing a trial changes.
 
 **The preflight** runs the model on the whole panel at validation's earliest origin,
 each searched parameter at its `low`, so a model that cannot run fails before the
-benchmark is fitted. With a declared fit, it records what the fit receives and refuses
-a wrapper that never calls it, or hands it other hyperparameters than the study
-resolved, compared as JSON so `True` and `1.0` differ from `1`. The wrapper must call
-the fit through its module global. With a declared save callable, it saves the fold's
-model into an empty temporary directory, whatever `fold_artifacts` says, and refuses a
-save that writes nothing.
+benchmark is fitted. With a declared fit, it records what the fit receives at each
+call and refuses a wrapper that never calls it, or hands it other hyperparameters than
+the study resolved, compared as JSON so `True` and `1.0` differ from `1`. The wrapper
+must call the fit through its module global. With a declared save callable, it saves
+the fold's model into an empty temporary directory, whatever `fold_artifacts` says,
+and refuses a save that writes nothing.
 
 `evaluate_configuration(prepared, sampled=..., window=..., origins=..., purpose=...)`
 backtests the model with `sampled`, which names exactly the search space's parameters,

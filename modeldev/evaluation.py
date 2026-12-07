@@ -322,7 +322,8 @@ def prepare_study(
             origin; if Train's layers hold a key the backtest config
             would discard; if ``fold_artifacts`` names a date that is no origin;
             if the model fails its preflight (``run_preflight``); or if the
-            benchmark's backtest fails.
+            benchmark's backtest fails, or a declared benchmark fit receives other
+            settings (``backtest_the_benchmark_on_validation``).
 
     Returns:
         PreparedStudy: The trimmed inputs and the study's fixed choices.
@@ -403,22 +404,26 @@ def prepare_study(
         benchmark_monthly_series={},
     )
     # Imported here: preflight imports _backtest from this module.
-    from modeldev.preflight import run_preflight
+    from modeldev.preflight import backtest_the_benchmark_on_validation, run_preflight
 
     # First, so a model that cannot run fails before any benchmark fit.
     run_preflight(prepared)
+    # Validation before test, so a benchmark refusing its settings fails before any
+    # test fit.
+    series = {"validation": backtest_the_benchmark_on_validation(prepared)}
+    if "test" in pairs:
+        series["test"] = _backtest(
+            prepared,
+            block="benchmark",
+            sampled={},
+            window="test",
+            origins=None,
+            return_fold_artifacts=None,
+        )
     return dataclasses.replace(
         prepared,
         benchmark_monthly_series={
-            window: _backtest(
-                prepared,
-                block="benchmark",
-                sampled={},
-                window=window,
-                origins=None,
-                return_fold_artifacts=None,
-            ).monthly_series
-            for window in pairs
+            window: outputs.monthly_series for window, outputs in series.items()
         },
     )
 

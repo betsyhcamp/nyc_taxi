@@ -122,6 +122,47 @@ def mean_fit_predict(
     return _hold(levels, horizon, freq)
 
 
+def mean_fit(
+    train_df: pd.DataFrame,
+    freq: str,
+    exog_df: pd.DataFrame | None = None,
+    alpha: float = 0.0,
+) -> pd.DataFrame:
+    """A strict benchmark fit: each series' last week and training mean times
+    ``1 + alpha``."""
+    levels = (
+        train_df.groupby("unique_id")
+        .agg(ds=("ds", "max"), y=("y", "mean"))
+        .reset_index()
+    )
+    return levels.assign(y=levels["y"] * (1 + alpha))
+
+
+def delegating_mean_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+    **hyperparameters: Any,
+) -> pd.DataFrame:
+    """Hands ``mean_fit`` exactly what it is given, then holds each level."""
+    levels = mean_fit(train_df, freq, exog_df=future_x_df, **hyperparameters)
+    return _hold(levels, horizon, freq)
+
+
+def withholding_mean_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+    **hyperparameters: Any,
+) -> pd.DataFrame:
+    """Logs its last training week in ``RECEIVED``, then calls ``mean_fit`` without
+    its settings."""
+    RECEIVED.append({"last_ds": train_df["ds"].max()})
+    return _hold(mean_fit(train_df, freq, exog_df=future_x_df), horizon, freq)
+
+
 def threaded_mean_fit_predict(
     train_df: pd.DataFrame,
     horizon: int,
