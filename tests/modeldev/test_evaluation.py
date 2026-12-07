@@ -6,6 +6,7 @@ from typing import Any
 
 import pandas as pd
 import pytest
+import stand_in_models
 import yaml
 
 from fcstnyctaxi.lib.period_utils import derive_start_months
@@ -466,3 +467,46 @@ def test_a_model_editing_its_lags_leaves_the_next_calls_lags_unchanged(
     received = [_first_fold_model(prepared)["lags"] for _ in range(2)]
 
     assert received[1] == received[0]
+
+
+def test_the_benchmarks_monthly_series_covers_exactly_each_windows_origins(
+    prepare_variant: PrepareVariant,
+) -> None:
+    """Evaluate refuses a call origin the benchmark's series lacks."""
+    prepared = prepare_variant({})
+
+    for window in ("validation", "test"):
+        series = prepared.benchmark_monthly_series[window]
+        assert set(series["forecast_origin_date"]) == set(_origins(prepared, window))
+
+
+def test_a_preflight_failure_leaves_the_benchmark_unfitted(
+    prepare_variant: PrepareVariant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model that cannot run must fail before the benchmark costs anything."""
+    monkeypatch.setattr(stand_in_models, "RECEIVED", [])
+    counting = {"benchmark.fit_predict_callable": "stand_in_models.logging_fit_predict"}
+
+    with pytest.raises(ValueError, match="never called model.fit_callable"):
+        prepare_variant(
+            counting
+            | {"model.fit_predict_callable": "stand_in_models.fit_skipping_fit_predict"}
+        )
+    calls_after_refusal = len(stand_in_models.RECEIVED)
+    prepare_variant(counting)
+
+    assert calls_after_refusal == 0
+    assert stand_in_models.RECEIVED
+
+
+def test_a_benchmark_forecast_fault_is_refused_naming_the_benchmark(
+    prepare_variant: PrepareVariant,
+) -> None:
+    """The model's preflight has passed, so the message must say which block failed."""
+    with pytest.raises(
+        MalformedForecastError,
+        match=r"^benchmark\.fit_predict_callable '[\w.]+omitting_fit_predict'",
+    ):
+        prepare_variant(
+            {"benchmark.fit_predict_callable": "stand_in_models.omitting_fit_predict"}
+        )

@@ -1,6 +1,7 @@
 """Prepare a study's inputs once, then backtest configurations against them."""
 
 import copy
+import dataclasses
 import functools
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -12,6 +13,7 @@ from modeldev._train import (
     PANEL_REQUIRED_COLUMNS,
     BacktestOutputs,
     EvaluationPeriods,
+    MalformedForecastError,
     Tiering,
     Weighting,
     _check_cross_field,
@@ -65,6 +67,7 @@ class PreparedStudy:
     pairs: dict[str, tuple[dict[str, Any], ...]]
     fold_artifact_origins: dict[str, FoldSelection]
     origin_spine: pd.DataFrame  # enumerate_origins over the study's origins
+    benchmark_monthly_series: dict[str, pd.DataFrame]
 
 
 def _require_the_resolved_pair(config: StudyConfig, resolved: ResolvedStudy) -> None:
@@ -264,7 +267,8 @@ def prepare_study(
     additional_exog: pd.DataFrame | None,
 ) -> PreparedStudy:
     """Check and trim a study's inputs, and resolve everything it fixes before the
-    first fit: its windows, origins and fold selections. Then preflight the model.
+    first fit: its windows, origins and fold selections. Then preflight the model,
+    and backtest the benchmark on each window.
 
     Train's settings come from ``resolved`` alone, so what runs is what was hashed.
 
@@ -282,7 +286,8 @@ def prepare_study(
             months cannot be derived or its origins built; if validation does not end
             before test begins; if Train's layers hold a key the backtest config
             would discard; if ``fold_artifacts`` names a date that is no origin;
-            or if the model fails its preflight (``run_preflight``).
+            if the model fails its preflight (``run_preflight``); or if the
+            benchmark's backtest fails.
 
     Returns:
         PreparedStudy: The trimmed inputs and the study's fixed choices.
@@ -356,12 +361,27 @@ def prepare_study(
             config.fold_artifacts, window_origins, spine
         ),
         origin_spine=spine,
+        benchmark_monthly_series={},
     )
     # Imported here: preflight imports _backtest from this module.
     from modeldev.preflight import run_preflight
 
+    # First, so a model that cannot run fails before any benchmark fit.
     run_preflight(prepared)
-    return prepared
+    return dataclasses.replace(
+        prepared,
+        benchmark_monthly_series={
+            window: _backtest(
+                prepared,
+                block="benchmark",
+                sampled={},
+                window=window,
+                origins=None,
+                return_fold_artifacts=None,
+            ).monthly_series
+            for window in pairs
+        },
+    )
 
 
 def _narrowed_pairs(
@@ -409,14 +429,20 @@ def _backtest(
         )
     )
     _check_cross_field(cfg)
-    return compute_backtest_outputs(
-        cfg=cfg,
-        tiering=prepared.tiering,
-        weighting=prepared.weighting,
-        ts_df=prepared.panel,
-        calendar_df=prepared.calendar,
-        additional_exog_df=prepared.additional_exog,
-        exog_features=tuple(settings.features.exog_features),
-        malformed_forecasts="refuse",
-        return_fold_artifacts=return_fold_artifacts,
-    )
+    try:
+        return compute_backtest_outputs(
+            cfg=cfg,
+            tiering=prepared.tiering,
+            weighting=prepared.weighting,
+            ts_df=prepared.panel,
+            calendar_df=prepared.calendar,
+            additional_exog_df=prepared.additional_exog,
+            exog_features=tuple(settings.features.exog_features),
+            malformed_forecasts="refuse",
+            return_fold_artifacts=return_fold_artifacts,
+        )
+    except MalformedForecastError as error:
+        # The message names the origin; the study backtests two blocks.
+        raise MalformedForecastError(
+            f"{block}.fit_predict_callable {settings.fit_predict_callable!r}: {error}"
+        ) from error
