@@ -1,6 +1,5 @@
 """Prepare a study's inputs once, then backtest configurations against them."""
 
-import copy
 import dataclasses
 import functools
 import math
@@ -436,17 +435,15 @@ def _backtest(
     origins: frozenset[pd.Timestamp] | None,
     return_fold_artifacts: FoldSelection,
 ) -> BacktestOutputs:
-    """One block's backtest over a window's origins, refusing malformed forecasts.
-    Copies the hyperparameters: ``merge_configs`` hands the model the config's own."""
+    """One block's backtest over a window's origins, refusing malformed forecasts."""
     settings: StudyModel = getattr(prepared.config, block)
     pairs = _narrowed_pairs(prepared.pairs[window], window, origins)
-    hyperparameters = copy.deepcopy(_hyperparameters(settings, sampled))
     cfg = merge_configs(
         *_config_parts(
             prepared.data_layer,
             prepared.backtest_layer,
             settings.fit_predict_callable,
-            hyperparameters,
+            _hyperparameters(settings, sampled),
             pairs,
         )
     )

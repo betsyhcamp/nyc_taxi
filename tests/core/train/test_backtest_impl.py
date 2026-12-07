@@ -81,6 +81,9 @@ _exog_columns_seen: list[list[str] | None] = []
 _artifacts_returned: list[tuple[pd.Timestamp, pd.DataFrame, object]] = []
 """Each artifact fake's training end, fitted values and model, as it returned them."""
 
+_lags_seen: list[list[int]] = []
+"""The ``lags`` each call of the lag-appending fake was handed, before it appended."""
+
 
 @pytest.fixture(autouse=True)
 def _reset_fit_calls() -> None:
@@ -88,6 +91,7 @@ def _reset_fit_calls() -> None:
     _fit_calls.clear()
     _exog_columns_seen.clear()
     _artifacts_returned.clear()
+    _lags_seen.clear()
 
 
 def _fake_model_callable(
@@ -160,6 +164,20 @@ def _faulty_model_callable(
     if fault == "infinite":
         forecast.loc[rows[0], "ypred"] = np.inf
     return forecast
+
+
+def _lag_appending_model_callable(
+    train_df: pd.DataFrame,
+    horizon: int,
+    future_x_df: pd.DataFrame | None = None,
+    lags: list[int] | None = None,
+    **kwargs: Any,
+) -> pd.DataFrame:
+    """Records the ``lags`` it was handed, then appends to them in place."""
+    assert lags is not None
+    _lags_seen.append(list(lags))
+    lags.append(0)
+    return _fake_model_callable(train_df, horizon, future_x_df)
 
 
 def _input_mutating_model_callable(
@@ -322,6 +340,27 @@ def test_a_model_with_no_features_is_handed_no_frame(
     )
 
     assert _exog_columns_seen == [None] * len(_TWO_ORIGINS)
+
+
+def test_a_model_editing_its_lags_leaves_the_next_folds_lags_unchanged(
+    ts_df: pd.DataFrame, calendar_df: pd.DataFrame, modeling: TrainModelingConfig
+) -> None:
+    """tsbricks copies the hyperparameters one level deep, so a list is shared."""
+    cfg = _cfg(_TWO_ORIGINS, fake="_lag_appending_model_callable")
+    cast(dict, cfg.model.hyperparameters)["lags"] = [1, 2]
+
+    compute_backtest_outputs(
+        cfg=cfg,
+        tiering=modeling.tiering,
+        weighting=modeling.weighting,
+        ts_df=ts_df,
+        calendar_df=calendar_df,
+        additional_exog_df=None,
+        exog_features=_NO_EXOG,
+        malformed_forecasts="none",
+    )
+
+    assert _lags_seen == [[1, 2]] * len(_TWO_ORIGINS)
 
 
 # ================================================

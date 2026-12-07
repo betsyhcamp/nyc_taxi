@@ -168,6 +168,25 @@ def lag_appending_fit_predict(
     return result
 
 
+def lag_counting_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+    lags: list[int] | None = None,
+    alpha: float = 0.1,
+    depth: int = 3,
+    n_jobs: int = 1,
+) -> pd.DataFrame:
+    """Each series' last value times ``len(lags)``, then an append to ``lags`` in
+    place."""
+    assert lags is not None
+    forecast = _repeat_last(train_df, horizon, freq)
+    forecast["ypred"] *= len(lags)
+    lags.append(0)
+    return forecast
+
+
 def omitting_fit_predict(
     train_df: pd.DataFrame,
     horizon: int,

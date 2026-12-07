@@ -374,8 +374,10 @@ def compute_backtest_outputs(
         # until a committed regression golden can protect the answer.
         _ = apply_transforms(val, fitted_transforms)  # here for consistency
 
+        # tsbricks copies the hyperparameters one level deep, so a model editing a list
+        # in place would change later folds.
         forecast_df, fitted_df, model_obj = invoke_model(
-            train_t, cfg.model, fold_horizon, future_x_df=exog_df
+            train_t, cfg.model.model_copy(deep=True), fold_horizon, future_x_df=exog_df
         )
         if selected is not None and fold_origin in selected:
             fold_artifacts[fold_origin] = FoldArtifacts(

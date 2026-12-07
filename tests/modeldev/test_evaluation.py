@@ -496,6 +496,35 @@ def test_a_model_editing_its_lags_leaves_the_next_calls_lags_unchanged(
     assert received[1] == received[0]
 
 
+def test_an_origins_value_is_the_same_in_its_whole_window_and_its_month_alone(
+    prepare_variant: PrepareVariant, study_data: Any
+) -> None:
+    """A model editing its lags in one fold would change every later fold's forecast."""
+    prepared = prepare_variant(_with_model("lag_counting_fit_predict"))
+    origins = _origins(prepared, "validation")
+    month_of = study_data.calendar.set_index("ds")["fiscal_year_month"]
+    target = {origin: month_of[origin + pd.Timedelta(weeks=1)] for origin in origins}
+    # Not the last month, whose origins carry no weighted horizon_2.
+    month = sorted(set(target.values()))[-2]
+    month_origins = frozenset(o for o, m in target.items() if m == month)
+    values = []
+
+    for subset in (None, month_origins):
+        rows = evaluate_configuration(
+            prepared,
+            sampled=_SAMPLED,
+            window="validation",
+            origins=subset,
+            purpose="trial",
+        ).per_origin
+        at_origin = (rows["forecast_origin_date"] == max(month_origins)) & (
+            rows["horizon"] == "horizon_1"
+        )
+        values.append(rows.loc[at_origin, "value"].item())
+
+    assert values[0] == pytest.approx(values[1])
+
+
 def test_the_benchmarks_monthly_series_covers_exactly_each_windows_origins(
     prepare_variant: PrepareVariant,
 ) -> None:
