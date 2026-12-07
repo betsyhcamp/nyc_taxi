@@ -277,6 +277,57 @@ def test_the_prepared_tiering_and_weighting_are_the_resolved_studys(
     assert prepared.weighting.trailing_weeks == 8
 
 
+def _validation_backtest(prepared: PreparedStudy) -> pd.DataFrame:
+    """The model's monthly series over the validation window."""
+    return _backtest(
+        prepared,
+        block="model",
+        sampled=_SAMPLED,
+        window="validation",
+        origins=None,
+        return_fold_artifacts=None,
+    ).monthly_series
+
+
+def test_a_study_tiers_and_scores_with_the_resolved_studys_tier_labels(
+    load_variant: LoadVariant, study_data: Any, config_dir: Path
+) -> None:
+    """Train's shipped labels must not stand in for the resolved study's."""
+    labels = ["tier_one", "tier_two"]
+    _set_layer_keys(config_dir / "train/modeling.yaml", {"tiering.tier_labels": labels})
+    config = load_variant({})
+    prepared = _prepare(config, resolve_study(config, config_dir), study_data)
+
+    tiers = set(_validation_backtest(prepared)["tier"])
+    scored = evaluate_configuration(
+        prepared, sampled=_SAMPLED, window="validation", purpose="record"
+    ).scores.fold_metrics
+
+    assert tiers == set(labels)
+    assert set(labels) <= set(scored["tier"])
+
+
+def test_a_study_weights_series_with_the_resolved_studys_weighting(
+    load_variant: LoadVariant, study_data: Any, config_dir: Path
+) -> None:
+    """Train's shipped weighting must not stand in for the resolved study's."""
+    config = load_variant({})
+    shipped = _prepare(config, resolve_study(config, _REPO_CONFIG), study_data)
+    _set_layer_keys(
+        config_dir / "train/modeling.yaml",
+        {"weighting.trailing_weeks": 4, "weighting.dampening": "sqrt"},
+    )
+    edited = _prepare(config, resolve_study(config, config_dir), study_data)
+
+    weights = [
+        _validation_backtest(prepared)["series_weight"].to_numpy()
+        for prepared in (shipped, edited)
+    ]
+
+    assert len(weights[0]) == len(weights[1])
+    assert (weights[0] != weights[1]).any()
+
+
 @pytest.mark.parametrize(
     ("edits", "test_anchor", "validation_anchor"),
     [
