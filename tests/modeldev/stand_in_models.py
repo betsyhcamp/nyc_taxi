@@ -126,5 +126,56 @@ def threaded_mean_fit_predict(
     return mean_fit_predict(train_df, horizon, freq, future_x_df)
 
 
+def recording_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+    lags: list[int] | None = None,
+    alpha: float = 0.1,
+    depth: int = 3,
+    n_jobs: int = 1,
+) -> tuple[pd.DataFrame, None, dict[str, Any]]:
+    """A strict fit-and-predict whose model records the exogenous columns and lags
+    it received."""
+    model = {
+        "exog_columns": None if future_x_df is None else list(future_x_df.columns),
+        "lags": list(lags or []),
+    }
+    return _repeat_last(train_df, horizon, freq), None, model
+
+
+def lag_appending_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+    lags: list[int] | None = None,
+    alpha: float = 0.1,
+    depth: int = 3,
+    n_jobs: int = 1,
+) -> tuple[pd.DataFrame, None, dict[str, Any]]:
+    """``recording_fit_predict``, then an append to ``lags`` in place."""
+    result = recording_fit_predict(train_df, horizon, freq, future_x_df, lags)
+    assert lags is not None
+    lags.append(0)
+    return result
+
+
+def omitting_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+    lags: list[int] | None = None,
+    alpha: float = 0.1,
+    depth: int = 3,
+    n_jobs: int = 1,
+) -> pd.DataFrame:
+    """Each series' last value, less every row of the first series."""
+    forecast = _repeat_last(train_df, horizon, freq)
+    return forecast[forecast["unique_id"] != forecast["unique_id"].iloc[0]]
+
+
 def save_nothing(model_obj: Any, model_dir: Path) -> None:
     """A save callable that writes nothing."""

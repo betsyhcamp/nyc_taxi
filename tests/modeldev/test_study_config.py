@@ -442,7 +442,11 @@ def test_a_yaml_list_loads_in_each_sequence_field(load_variant: LoadVariant) -> 
     """Strict validation refuses a YAML list for a tuple field."""
     artifacts = [date(2025, 1, 5), date(2025, 1, 12)]
     config = load_variant(
-        {"reference_metrics": ["wrmae_pooled"], "fold_artifacts": artifacts}
+        {
+            "reference_metrics": ["wrmae_pooled"],
+            "model.features.exog_features": ["fiscal_month", "week_sin"],
+            "fold_artifacts": artifacts,
+        }
     )
 
     assert config.reference_metrics == ["wrmae_pooled"]

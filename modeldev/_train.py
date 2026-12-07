@@ -2,12 +2,35 @@
 
 from pathlib import Path
 
+from fcstnyctaxi.core.train.backtest_impl import (
+    BacktestOutputs,
+    MalformedForecastError,
+    compute_backtest_outputs,
+)
+from fcstnyctaxi.lib.column_checks import trim_to_allowlist
 from fcstnyctaxi.lib.config.bindings import train_modeling_bindings
-from fcstnyctaxi.lib.config.composition import compose_config
+from fcstnyctaxi.lib.config.composition import (
+    _check_cross_field,
+    _check_no_dropped_keys,
+    _deep_merge,
+    compose_config,
+    merge_configs,
+)
 from fcstnyctaxi.lib.config.loading import _load_config_file
 from fcstnyctaxi.lib.fold_metrics import METRIC_NAMES
-from fcstnyctaxi.schemas.config.train import EvaluationPeriods, TrainModelingConfig
-from fcstnyctaxi.schemas.run_outputs import PANEL_REQUIRED_COLUMNS
+from fcstnyctaxi.lib.origin_modeling_table.builders import enumerate_origins
+from fcstnyctaxi.lib.period_utils import (
+    derive_start_months,
+    generate_origins_for_periods,
+    last_complete_actual_month,
+)
+from fcstnyctaxi.schemas.config.train import (
+    EvaluationPeriods,
+    Tiering,
+    TrainModelingConfig,
+    Weighting,
+)
+from fcstnyctaxi.schemas.run_outputs import JOIN_KEYS, PANEL_REQUIRED_COLUMNS
 
 TRAIN_MODELS_HOME = "fcstnyctaxi.models"
 """The package holding Train's callables on the pipeline contract."""
@@ -20,12 +43,27 @@ BACKTEST_FRAGMENT = Path("train/backtest.yaml")
 __all__ = [
     "BACKTEST_FRAGMENT",
     "DATA_FRAGMENT",
+    "JOIN_KEYS",
     "METRIC_NAMES",
     "PANEL_REQUIRED_COLUMNS",
     "TRAIN_MODELS_HOME",
+    "BacktestOutputs",
     "EvaluationPeriods",
+    "MalformedForecastError",
+    "Tiering",
     "TrainModelingConfig",
+    "Weighting",
+    "_check_cross_field",
+    "_check_no_dropped_keys",
+    "_deep_merge",
     "_load_config_file",
     "compose_config",
+    "compute_backtest_outputs",
+    "derive_start_months",
+    "enumerate_origins",
+    "generate_origins_for_periods",
+    "last_complete_actual_month",
+    "merge_configs",
     "train_modeling_bindings",
+    "trim_to_allowlist",
 ]
