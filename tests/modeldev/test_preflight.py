@@ -65,6 +65,41 @@ def test_true_in_place_of_1_is_refused(prepare_variant: PrepareVariant) -> None:
         prepare_variant(_with_wrapper("hardcoding_fit_predict"))
 
 
+def test_a_wrapper_restoring_a_value_after_the_call_is_refused(
+    prepare_variant: PrepareVariant,
+) -> None:
+    """The fit ran with an extra lag, which a comparison after the run never sees."""
+    with pytest.raises(ValueError, match=r"added \[\], changed \['lags'\]"):
+        prepare_variant(_with_wrapper("lag_restoring_fit_predict"))
+
+
+def test_a_fit_editing_its_own_lags_passes(prepare_variant: PrepareVariant) -> None:
+    """It received the study's lags; what it does with them afterwards is its own."""
+    prepare_variant(
+        _with_wrapper("faithful_appending_fit_predict")
+        | {"model.fit_callable": "stand_in_models.lag_appending_fit"}
+    )
+
+
+def test_a_value_canonical_json_cannot_write_is_refused_naming_it(
+    prepare_variant: PrepareVariant,
+) -> None:
+    """A numpy integer raised a bare ``TypeError`` from the comparison."""
+    with pytest.raises(ValueError, match=r"'depth'.*int64"):
+        prepare_variant(_with_wrapper("numpy_depth_fit_predict"))
+
+
+@pytest.mark.parametrize(
+    "wrapper", ["first_fit_wrong_fit_predict", "second_fit_wrong_fit_predict"]
+)
+def test_every_call_of_the_declared_fit_is_checked(
+    prepare_variant: PrepareVariant, wrapper: str
+) -> None:
+    """One faithful call must not vouch for another."""
+    with pytest.raises(ValueError, match=r"changed \['n_jobs'\]"):
+        prepare_variant(_with_wrapper(wrapper))
+
+
 def test_a_wrapper_never_calling_its_declared_fit_is_refused(
     prepare_variant: PrepareVariant,
 ) -> None:

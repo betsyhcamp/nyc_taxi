@@ -4,6 +4,7 @@ import inspect
 import sys
 import tempfile
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -15,11 +16,26 @@ from modeldev.resolved_study import canonical_json
 from modeldev.study_config import _DATA_PARAMETERS
 
 
+@dataclass(frozen=True)
+class _NotJson:
+    """A received value canonical JSON cannot write, kept by its type's name."""
+
+    type_name: str
+
+
+def _snapshot(value: Any) -> str | _NotJson:
+    """The value as canonical JSON at the moment it is received."""
+    try:
+        return canonical_json(value)
+    except TypeError:
+        return _NotJson(type(value).__name__)
+
+
 def _recorded_run(
     run: Callable[[], BacktestOutputs], wrapper_path: str, fit_path: str
-) -> tuple[BacktestOutputs, list[dict[str, Any]]]:
-    """``run``, with the declared fit replaced in the wrapper's module by a recorder of
-    the hyperparameters it receives, with no defaults applied."""
+) -> tuple[BacktestOutputs, list[dict[str, str | _NotJson]]]:
+    """``run``, with the declared fit replaced in the wrapper's module by a recorder
+    snapshotting the hyperparameters it receives, with no defaults applied."""
     wrapper, fit = dynamic_import(wrapper_path), dynamic_import(fit_path)
     module, name = sys.modules[wrapper.__module__], fit.__name__
     # Another object under the fit's name would be replaced, and the run would call
@@ -31,13 +47,15 @@ def _recorded_run(
             "what the wrapper hands its fit."
         )
     signature = inspect.signature(fit)
-    received: list[dict[str, Any]] = []
+    received: list[dict[str, str | _NotJson]] = []
 
+    # Snapshots at entry, never raising, so a value changed after the call is seen
+    # as received, and a refusal never surfaces inside a wrapper that might catch it.
     def _recorder(*args: Any, **kwargs: Any) -> Any:
         arguments = signature.bind(*args, **kwargs).arguments
         received.append(
             {
-                key: value
+                key: _snapshot(value)
                 for key, value in arguments.items()
                 if key not in _DATA_PARAMETERS
             }
@@ -53,7 +71,7 @@ def _recorded_run(
 
 
 def _require_the_fit_received(
-    received: list[dict[str, Any]],
+    received: list[dict[str, str | _NotJson]],
     expected: dict[str, Any],
     wrapper_path: str,
     fit_path: str,
@@ -65,12 +83,20 @@ def _require_the_fit_received(
             f"model.fit_callable {fit_path!r} through its module global, so no study "
             "hyperparameter is known to reach the fit."
         )
+    wanted = {key: canonical_json(value) for key, value in expected.items()}
     for arguments in received:
-        if canonical_json(arguments) != canonical_json(expected):
+        for key, value in arguments.items():
+            if isinstance(value, _NotJson):
+                raise ValueError(
+                    f"model.fit_callable {fit_path!r} received {key!r} of type "
+                    f"{value.type_name}, which canonical JSON cannot write; pass on "
+                    "the plain Python value the study gives."
+                )
+        if arguments != wanted:
             changed = [
                 key
-                for key in sorted(expected.keys() & arguments.keys())
-                if canonical_json(arguments[key]) != canonical_json(expected[key])
+                for key in sorted(wanted.keys() & arguments.keys())
+                if arguments[key] != wanted[key]
             ]
             raise ValueError(
                 f"model.fit_callable {fit_path!r} received other hyperparameters than "

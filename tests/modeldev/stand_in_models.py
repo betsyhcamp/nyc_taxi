@@ -8,6 +8,7 @@ import functools
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 RECEIVED: list[dict[str, Any]] = []
@@ -270,6 +271,100 @@ def fit_skipping_fit_predict(
     **hyperparameters: Any,
 ) -> pd.DataFrame:
     """A valid forecast that never calls ``delegating_fit``."""
+    return _repeat_last(train_df, horizon, freq)
+
+
+def lag_restoring_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+    **hyperparameters: Any,
+) -> pd.DataFrame:
+    """Hands ``delegating_fit`` an extra lag, then removes it after the call."""
+    hyperparameters["lags"].append(0)
+    delegating_fit(train_df, freq, exog_df=future_x_df, **hyperparameters)
+    hyperparameters["lags"].pop()
+    return _repeat_last(train_df, horizon, freq)
+
+
+def lag_appending_fit(
+    train_df: pd.DataFrame,
+    freq: str,
+    exog_df: pd.DataFrame | None = None,
+    lags: list[int] | None = None,
+    alpha: float = 0.1,
+    depth: int = 3,
+    n_jobs: int = 1,
+) -> dict[str, Any]:
+    """``delegating_fit``, then an append to ``lags`` in place."""
+    assert lags is not None
+    model = delegating_fit(train_df, freq, exog_df, lags, alpha, depth, n_jobs)
+    lags.append(0)
+    return model
+
+
+def faithful_appending_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+    **hyperparameters: Any,
+) -> pd.DataFrame:
+    """Hands ``lag_appending_fit`` exactly what it is given."""
+    lag_appending_fit(train_df, freq, exog_df=future_x_df, **hyperparameters)
+    return _repeat_last(train_df, horizon, freq)
+
+
+def numpy_depth_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+    **hyperparameters: Any,
+) -> pd.DataFrame:
+    """Hands ``delegating_fit`` its ``depth`` as a numpy integer."""
+    depth = np.int64(hyperparameters["depth"])
+    delegating_fit(
+        train_df, freq, exog_df=future_x_df, **hyperparameters | {"depth": depth}
+    )
+    return _repeat_last(train_df, horizon, freq)
+
+
+def _two_fits(
+    train_df: pd.DataFrame,
+    freq: str,
+    future_x_df: pd.DataFrame | None,
+    hyperparameters: dict[str, Any],
+    wrong_call: int,
+) -> None:
+    """Calls ``delegating_fit`` twice, with ``n_jobs=2`` on call ``wrong_call`` only."""
+    for call in (0, 1):
+        given = hyperparameters | ({"n_jobs": 2} if call == wrong_call else {})
+        delegating_fit(train_df, freq, exog_df=future_x_df, **given)
+
+
+def first_fit_wrong_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+    **hyperparameters: Any,
+) -> pd.DataFrame:
+    """Two fits, the first handed another ``n_jobs``."""
+    _two_fits(train_df, freq, future_x_df, hyperparameters, wrong_call=0)
+    return _repeat_last(train_df, horizon, freq)
+
+
+def second_fit_wrong_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+    **hyperparameters: Any,
+) -> pd.DataFrame:
+    """Two fits, the second handed another ``n_jobs``."""
+    _two_fits(train_df, freq, future_x_df, hyperparameters, wrong_call=1)
     return _repeat_last(train_df, horizon, freq)
 
 
