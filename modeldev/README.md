@@ -170,11 +170,12 @@ and scores it. The caller fixes `purpose`; no study sets it:
 | `record`  | the objective and `reference_metrics` | always                         | the window's `fold_artifacts` selection |
 
 A record call covers its whole window; a trial may name a subset of the window's
-origins. The objective sums each weighted horizon's mean over origins, from evaluate's
-summary rows, times its normalized weight; a call whose origins never reach a weighted
-horizon, or whose value there is not finite, is refused. `per_origin` holds one row per
-origin and horizon, its `weeks_actualized` and `weeks_in_month` describing that row's
-target month.
+origins. A trial on the test window is refused: test scores a chosen configuration once,
+through a record call. The objective sums each weighted horizon's mean over origins,
+from evaluate's summary rows, times its normalized weight; a call whose origins never
+reach a weighted horizon, or whose value there is not finite, is refused. `per_origin`
+holds one row per origin and horizon, its `weeks_actualized` and `weeks_in_month`
+describing that row's target month.
 
 **Every fold's forecast is checked.** Each series with training rows owes exactly one
 finite forecast for each week of the horizon after the origin, from the model and the

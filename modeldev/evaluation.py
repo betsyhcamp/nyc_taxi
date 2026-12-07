@@ -504,6 +504,11 @@ def _require_a_call(
         )
     if purpose not in _PURPOSES:
         raise ValueError(f"purpose must be one of {list(_PURPOSES)}, got {purpose!r}.")
+    if purpose == "trial" and window == "test":
+        raise ValueError(
+            "A trial on the test window would tune on it; the test window scores a "
+            "chosen configuration once, through a record call."
+        )
     if purpose == "record" and origins is not None:
         raise ValueError("A record call covers its whole window; pass origins=None.")
     searched = prepared.config.search_space
@@ -587,17 +592,18 @@ def evaluate_configuration(
     Args:
         prepared: ``prepare_study``'s result.
         sampled: A value for each search space parameter, and nothing else.
-        window: ``"validation"``, or ``"test"`` when the study has a test window.
+        window: ``"validation"``, or ``"test"`` for a record call when the study
+            has a test window.
         origins: For a trial, a subset of the window's origins as ``pd.Timestamp``;
             None for the whole window.
         purpose: ``"trial"`` or ``"record"``.
 
     Raises:
-        ValueError: On an unknown window or purpose; on ``origins`` with a record
-            call; if ``sampled`` names other than the search space's parameters; on
-            an empty subset or an origin outside the window; if the backtest fails,
-            a malformed forecast included; or if a weighted horizon has no row or a
-            non-finite value.
+        ValueError: On an unknown window or purpose; on a trial on the test
+            window; on ``origins`` with a record call; if ``sampled`` names other
+            than the search space's parameters; on an empty subset or an origin
+            outside the window; if the backtest fails, a malformed forecast
+            included; or if a weighted horizon has no row or a non-finite value.
 
     Returns:
         Evaluation: The backtest, its scores, the objective and the per-origin rows.

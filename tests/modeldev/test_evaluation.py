@@ -679,6 +679,7 @@ def test_a_trial_keeps_no_fold_artifacts_even_under_all(
     [
         ({}, {"window": "holdout"}, "window 'holdout' is not one of this study's"),
         ({"test_periods": None}, {"window": "test"}, "window 'test' is not one of"),
+        ({}, {"window": "test"}, "A trial on the test window"),
         ({}, {"purpose": "final"}, "purpose must be one of"),
         ({}, {"sampled": {"alpha": 0.1}}, r"sampled names \['alpha'\]; it must"),
         (
@@ -687,7 +688,14 @@ def test_a_trial_keeps_no_fold_artifacts_even_under_all(
             r"sampled names \['alpha', 'depth', 'gamma'\]; it must",
         ),
     ],
-    ids=["unknown_window", "no_test_window", "unknown_purpose", "missing", "added"],
+    ids=[
+        "unknown_window",
+        "no_test_window",
+        "trial_on_test",
+        "unknown_purpose",
+        "missing",
+        "added",
+    ],
 )
 def test_a_call_no_study_runs_is_refused(
     prepare_variant: PrepareVariant,
