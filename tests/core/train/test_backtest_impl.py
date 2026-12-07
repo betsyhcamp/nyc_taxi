@@ -1,5 +1,6 @@
 import dataclasses
 import json
+import re
 from pathlib import Path
 from typing import Any, cast
 
@@ -141,7 +142,8 @@ def _faulty_model_callable(
     fault: str = "none",
     **kwargs: Any,
 ) -> pd.DataFrame:
-    """The forecast-only fake's forecast, with ``fault`` applied to its first series."""
+    """The forecast-only fake's forecast, with ``fault`` applied to its first series
+    or to a whole column."""
     forecast = _fake_model_callable(train_df, horizon, future_x_df)
     rows = forecast.index[forecast["unique_id"] == forecast["unique_id"].iloc[0]]
     week = pd.Timedelta(weeks=1)
@@ -163,6 +165,14 @@ def _faulty_model_callable(
         forecast.loc[rows[0], "ypred"] = np.nan
     if fault == "infinite":
         forecast.loc[rows[0], "ypred"] = np.inf
+    if fault in ("no_unique_id", "no_ds", "no_ypred"):
+        return forecast.drop(columns=fault.removeprefix("no_"))
+    if fault in ("na_object", "failed_text", "numeric_text"):
+        forecast["ypred"] = forecast["ypred"].astype(object)
+        value = {"na_object": pd.NA, "failed_text": "failed", "numeric_text": "1"}
+        forecast.loc[rows[0], "ypred"] = value[fault]
+    if fault == "booleans":
+        forecast["ypred"] = forecast["ypred"] > 0
     return forecast
 
 
@@ -683,6 +693,34 @@ def test_each_forecast_fault_is_refused_naming_its_origin_and_kind(
     assert {
         kind for kind in _FAULT_KINDS if f" {kind}, first [('a', " in message
     } == kinds
+
+
+@pytest.mark.parametrize(
+    ("fault", "named"),
+    [
+        ("no_unique_id", "['unique_id']"),
+        ("no_ds", "['ds']"),
+        ("no_ypred", "['ypred']"),
+        ("na_object", "object"),
+        ("failed_text", "object"),
+        ("numeric_text", "object"),
+        ("booleans", "bool"),
+    ],
+)
+def test_a_forecast_missing_a_column_or_holding_non_numbers_is_refused(
+    ts_df: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    modeling: TrainModelingConfig,
+    fault: str,
+    named: str,
+) -> None:
+    """Each raised a bare pandas or numpy error, or (booleans) was scored as 0 and 1."""
+    with pytest.raises(MalformedForecastError, match=re.escape(named)) as error:
+        _run_with_policy(
+            _faulty_cfg((7, 2), fault), ts_df, calendar_df, modeling, "refuse"
+        )
+
+    assert f"origin {_WEEKS[7].date()}" in str(error.value)
 
 
 def test_a_large_fault_lists_fewer_keys_than_it_counts(

@@ -84,8 +84,8 @@ _KEYS_SHOWN = 5
 
 
 class MalformedForecastError(ValueError):
-    """A fold's weekly forecast misses, adds or repeats a ``(unique_id, ds)`` key, or
-    holds a non-finite value."""
+    """A fold's weekly forecast lacks a key or prediction column, holds predictions
+    that are not numbers or not finite, or misses, adds or repeats a key."""
 
 
 @dataclass(frozen=True)
@@ -227,6 +227,18 @@ def _require_well_formed_forecast(
 ) -> None:
     """Each series with training rows owes one finite forecast per week after the
     origin; the monthly rollup scores a missing or non-finite week as zero."""
+    at = f"The forecast at origin {origin.date()}"
+    absent = [
+        column for column in ("unique_id", "ds", "ypred") if column not in forecast
+    ]
+    if absent:
+        raise MalformedForecastError(f"{at} has no column {absent}.")
+    # is_numeric_dtype counts bool as numeric, and the rollup would sum it as 0 and 1.
+    ypred = forecast["ypred"]
+    if not pd.api.types.is_numeric_dtype(ypred) or pd.api.types.is_bool_dtype(ypred):
+        raise MalformedForecastError(
+            f"{at} holds ypred of dtype {ypred.dtype}; predictions must be numbers."
+        )
     expected = pd.MultiIndex.from_product(
         [series, pd.date_range(origin, periods=horizon + 1, freq=freq)[1:]]
     )
@@ -235,7 +247,7 @@ def _require_well_formed_forecast(
         "missing": expected.difference(keys),
         "extra": keys.difference(expected),
         "repeated": keys[keys.duplicated()].unique(),
-        "non-finite": keys[~np.isfinite(forecast["ypred"].to_numpy(float))].unique(),
+        "non-finite": keys[~np.isfinite(ypred.to_numpy(float))].unique(),
     }
     found = "; ".join(
         f"{len(offending)} {kind}, first {offending[:_KEYS_SHOWN].tolist()}"
@@ -244,9 +256,9 @@ def _require_well_formed_forecast(
     )
     if found:
         raise MalformedForecastError(
-            f"The forecast at origin {origin.date()} is malformed, keyed "
-            f"(unique_id, ds): {found}. Each series with training rows owes one "
-            "finite forecast per week of the horizon after the origin."
+            f"{at} is malformed, keyed (unique_id, ds): {found}. Each series with "
+            "training rows owes one finite forecast per week of the horizon after the "
+            "origin."
         )
 
 
@@ -291,8 +303,9 @@ def compute_backtest_outputs(
             `malformed_forecasts` is neither "none" nor "refuse", or if
             `return_fold_artifacts` is another string, an empty set, or names an
             origin this call does not run.
-        MalformedForecastError: Under "refuse", if a forecast misses, adds or
-            repeats a key, or holds a non-finite value.
+        MalformedForecastError: Under "refuse", if a forecast lacks `unique_id`,
+            `ds` or `ypred`, holds a `ypred` that is not numeric or is boolean,
+            misses, adds or repeats a key, or holds a non-finite value.
 
     Returns:
         BacktestOutputs: The four frames, one per sidecar file, and any kept folds'

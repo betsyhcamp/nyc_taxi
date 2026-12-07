@@ -175,10 +175,11 @@ target month.
 finite forecast for each week of the horizon after the origin, from the model and the
 benchmark alike, since the monthly rollup would score a missing or non-finite week as
 zero. Missing, extra, repeated or non-finite weeks raise `MalformedForecastError`,
-naming the block and the origin. A model that cannot forecast some series carries its
-own fallback in its wrapper. A series whose actuals stop before an origin fails too:
-MLForecast and StatsForecast forecast it from its own last week, which the check
-refuses.
+naming the block and the origin, as do a forecast lacking `unique_id`, `ds` or
+`ypred` and a `ypred` holding anything but numbers, booleans included. A model that
+cannot forecast some series carries its own fallback in its wrapper. A series whose
+actuals stop before an origin fails too: MLForecast and StatsForecast forecast it from
+its own last week, which the check refuses.
 
 **One adapter.** Every `fcstnyctaxi` name `modeldev` uses comes through `_train.py`,
 and a test refuses any other `modeldev` module importing `fcstnyctaxi`, so a move to
