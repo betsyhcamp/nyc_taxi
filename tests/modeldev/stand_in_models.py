@@ -34,6 +34,15 @@ def _repeat_last(train_df: pd.DataFrame, horizon: int, freq: str) -> pd.DataFram
     return _hold(train_df.sort_values("ds").groupby("unique_id").tail(1), horizon, freq)
 
 
+def _mean_levels(train_df: pd.DataFrame) -> pd.DataFrame:
+    """Each series' last week as ``ds`` and its training mean as ``y``."""
+    return (
+        train_df.groupby("unique_id")
+        .agg(ds=("ds", "max"), y=("y", "mean"))
+        .reset_index()
+    )
+
+
 def delegating_fit(
     train_df: pd.DataFrame,
     freq: str,
@@ -114,12 +123,7 @@ def mean_fit_predict(
     future_x_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """A strict benchmark holding each series' training mean, unlike the model."""
-    levels = (
-        train_df.groupby("unique_id")
-        .agg(ds=("ds", "max"), y=("y", "mean"))
-        .reset_index()
-    )
-    return _hold(levels, horizon, freq)
+    return _hold(_mean_levels(train_df), horizon, freq)
 
 
 def mean_fit(
@@ -130,11 +134,7 @@ def mean_fit(
 ) -> pd.DataFrame:
     """A strict benchmark fit: each series' last week and training mean times
     ``1 + alpha``."""
-    levels = (
-        train_df.groupby("unique_id")
-        .agg(ds=("ds", "max"), y=("y", "mean"))
-        .reset_index()
-    )
+    levels = _mean_levels(train_df)
     return levels.assign(y=levels["y"] * (1 + alpha))
 
 
