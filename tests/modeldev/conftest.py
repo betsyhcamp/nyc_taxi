@@ -1,14 +1,19 @@
 import copy
 import shutil
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+import pandas as pd
 import pytest
 import yaml
 
 from fcstnyctaxi.lib.utils import get_project_root_dir
 from modeldev import study_config
+from modeldev.evaluation import PreparedStudy, prepare_study
+from modeldev.resolved_study import resolve_study
 from modeldev.study_config import StudyConfig, load_study_config
 
 # reference_metrics is left to its default, which a test of the defaulted overlap needs.
@@ -26,12 +31,20 @@ model:
     exog_features:
       - fiscal_month
       - week_sin
+      - weeks_in_month
     lags:
       - 1
       - 52
   fixed_hyperparameters:
     freq: W-SUN
     n_jobs: 1
+
+benchmark:
+  name: stand_in_benchmark
+  fit_predict_callable: stand_in_models.mean_fit_predict
+  features: {}
+  fixed_hyperparameters:
+    freq: W-SUN
 
 search_space:
   alpha:
@@ -87,7 +100,8 @@ def config_dir(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def study_config_yaml() -> str:
-    """A valid study config file naming the delegating stand-in pair."""
+    """A valid study config file naming the delegating stand-in pair and a strict
+    stand-in benchmark."""
     return _STUDY_CONFIG_YAML
 
 
@@ -134,3 +148,111 @@ def load_variant(
         return load_study_text(_edited(study_config_yaml, edits))
 
     return _load
+
+
+# ================================================
+# The shared data, shaped like Feature's outputs
+#
+# A 4-4-5 fiscal calendar from 2023-01 to 2025-12, so weeks_in_month varies, and a
+# panel whose last complete month is 202508: two years of history before the shared
+# study's first origin, with derived windows landing later than its listed ones.
+# time_series_d starts after the first validation origin. The additional file holds
+# the panel's keys, then every series over the weeks after the panel, as Feature
+# publishes it.
+# ================================================
+
+_MONTH_SIZES = [4, 4, 5] * 12
+_MONTHS = [year * 100 + month for year in (2023, 2024, 2025) for month in range(1, 13)]
+_WEEKS = pd.date_range("2023-01-01", periods=sum(_MONTH_SIZES), freq="W-SUN")
+_LAST_ACTUAL = pd.Timestamp("2025-08-31")
+# Weekly level and first active week.
+_SERIES = {
+    "time_series_a": (1000.0, _WEEKS[0]),
+    "time_series_b": (300.0, _WEEKS[0]),
+    "time_series_c": (40.0, _WEEKS[0]),
+    "time_series_d": (150.0, pd.Timestamp("2025-02-09")),
+}
+
+
+@dataclass(frozen=True)
+class StudyData:
+    panel: pd.DataFrame
+    calendar: pd.DataFrame
+    additional_exog: pd.DataFrame
+
+
+def _calendar() -> pd.DataFrame:
+    position = np.concatenate([np.arange(1, size + 1) for size in _MONTH_SIZES])
+    sizes = np.repeat(_MONTH_SIZES, _MONTH_SIZES)
+    year_month = np.repeat(_MONTHS, _MONTH_SIZES)
+    return pd.DataFrame(
+        {
+            "ds": _WEEKS,
+            "fiscal_year_month": year_month,
+            "fiscal_month": year_month % 100,
+            "fiscal_week_of_month": position,
+            "weeks_in_month": sizes,
+            "origin_month_fraction_elapsed": position / sizes,
+            "count_workdays": 5,
+        }
+    )
+
+
+def _panel() -> pd.DataFrame:
+    """Levels on a five-week cycle, so neither stand-in forecast is exact."""
+    weeks = _WEEKS[_WEEKS <= _LAST_ACTUAL]
+    return pd.DataFrame(
+        [
+            {
+                "unique_id": series,
+                "ds": week,
+                "y": level * (1 + 0.1 * (index % 5)),
+                "feature_run_id": "run_1",
+            }
+            for series, (level, first) in _SERIES.items()
+            for index, week in enumerate(weeks)
+            if week >= first
+        ]
+    )
+
+
+def _additional_exog(panel: pd.DataFrame) -> pd.DataFrame:
+    future = pd.DataFrame({"ds": _WEEKS[_WEEKS > panel["ds"].max()]})
+    frame = pd.concat(
+        [
+            panel[["unique_id", "ds"]],
+            panel[["unique_id"]].drop_duplicates().merge(future, how="cross"),
+        ],
+        ignore_index=True,
+    )
+    angle = 2 * np.pi * frame["ds"].dt.dayofyear / 365.25
+    return frame.assign(
+        holiday_days_in_week=0, week_sin=np.sin(angle), week_cos=np.cos(angle)
+    )
+
+
+@pytest.fixture(scope="session")
+def study_data() -> StudyData:
+    """Feature-shaped inputs covering the shared study config's windows. Read-only."""
+    panel = _panel()
+    return StudyData(panel, _calendar(), _additional_exog(panel))
+
+
+@pytest.fixture
+def prepare_variant(
+    load_variant: Callable[[dict[str, Any]], StudyConfig], study_data: StudyData
+) -> Callable[..., PreparedStudy]:
+    """Prepare the shared study config, edited as ``load_variant`` edits it, on the
+    shared data or on frames given in its place."""
+    config_dir = get_project_root_dir() / "config"
+
+    def _prepare(edits: dict[str, Any], **frames: pd.DataFrame | None) -> PreparedStudy:
+        config = load_variant(edits)
+        inputs = {
+            "panel": study_data.panel,
+            "calendar": study_data.calendar,
+            "additional_exog": study_data.additional_exog,
+        } | frames
+        return prepare_study(config, resolve_study(config, config_dir), **inputs)
+
+    return _prepare

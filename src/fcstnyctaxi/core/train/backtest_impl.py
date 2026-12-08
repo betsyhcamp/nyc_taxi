@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
 
+import numpy as np
 import pandas as pd
 import yaml
 from tsbricks.backtesting import evaluate_metrics, generate_folds
@@ -78,6 +79,13 @@ _OUTPUT_FILENAMES = {
 _CALENDAR_FILENAME = "fiscal_calendar.parquet"
 _SNAPSHOT_FILENAME = "time_series_snapshot.parquet"
 _MANIFEST_FILENAME = "backtest_manifest.json"
+_FORECAST_POLICIES = ("none", "refuse")
+_KEYS_SHOWN = 5
+
+
+class MalformedForecastError(ValueError):
+    """A fold's weekly forecast lacks a key or prediction column, holds predictions
+    that are not numbers or not finite, or misses, adds or repeats a key."""
 
 
 @dataclass(frozen=True)
@@ -210,6 +218,50 @@ def _selected_fold_origins(
     return frozenset(return_fold_artifacts)
 
 
+def _require_well_formed_forecast(
+    forecast: pd.DataFrame,
+    series: np.ndarray,
+    origin: pd.Timestamp,
+    horizon: int,
+    freq: str,
+) -> None:
+    """Each series with training rows owes one finite forecast per week after the
+    origin; the monthly rollup scores a missing or non-finite week as zero."""
+    at = f"The forecast at origin {origin.date()}"
+    absent = [
+        column for column in ("unique_id", "ds", "ypred") if column not in forecast
+    ]
+    if absent:
+        raise MalformedForecastError(f"{at} has no column {absent}.")
+    # is_numeric_dtype counts bool as numeric, and the rollup would sum it as 0 and 1.
+    ypred = forecast["ypred"]
+    if not pd.api.types.is_numeric_dtype(ypred) or pd.api.types.is_bool_dtype(ypred):
+        raise MalformedForecastError(
+            f"{at} holds ypred of dtype {ypred.dtype}; predictions must be numbers."
+        )
+    expected = pd.MultiIndex.from_product(
+        [series, pd.date_range(origin, periods=horizon + 1, freq=freq)[1:]]
+    )
+    keys = pd.MultiIndex.from_frame(forecast[["unique_id", "ds"]])
+    faults = {
+        "missing": expected.difference(keys),
+        "extra": keys.difference(expected),
+        "repeated": keys[keys.duplicated()].unique(),
+        "non-finite": keys[~np.isfinite(ypred.to_numpy(float))].unique(),
+    }
+    found = "; ".join(
+        f"{len(offending)} {kind}, first {offending[:_KEYS_SHOWN].tolist()}"
+        for kind, offending in faults.items()
+        if len(offending)
+    )
+    if found:
+        raise MalformedForecastError(
+            f"{at} is malformed, keyed (unique_id, ds): {found}. Each series with "
+            "training rows owes one finite forecast per week of the horizon after the "
+            "origin."
+        )
+
+
 def compute_backtest_outputs(
     *,
     cfg: BacktestConfig,
@@ -219,6 +271,7 @@ def compute_backtest_outputs(
     calendar_df: pd.DataFrame,
     additional_exog_df: pd.DataFrame | None,
     exog_features: tuple[str, ...],
+    malformed_forecasts: Literal["none", "refuse"],
     return_fold_artifacts: frozenset[pd.Timestamp] | Literal["all"] | None = None,
 ) -> BacktestOutputs:
     """Run the composable fold loop for one model config.
@@ -236,6 +289,9 @@ def compute_backtest_outputs(
             assembled frame's row set. None for a run with no such file.
         exog_features: Columns this model consumes, each from exactly one frame
             given. Empty for a model that takes none, which then receives no frame.
+        malformed_forecasts: "refuse" checks each fold's forecast, before it is
+            scored, against the weeks after the origin for every series with
+            training rows; "none" scores it as given.
         return_fold_artifacts: Whose fitted values and model to keep, in memory:
             None keeps none, "all" every fold of this call, a frozenset of
             `pd.Timestamp` origins exactly those folds.
@@ -243,14 +299,23 @@ def compute_backtest_outputs(
     Raises:
         ValueError: If origins repeat, if the fold count disagrees with the
             origin/horizon pairs, if a raw forecast row ends with a null origin, if
-            `monthly_series` keys are not unique, on a failed exogenous join, or if
+            `monthly_series` keys are not unique, on a failed exogenous join, if
+            `malformed_forecasts` is neither "none" nor "refuse", or if
             `return_fold_artifacts` is another string, an empty set, or names an
             origin this call does not run.
+        MalformedForecastError: Under "refuse", if a forecast lacks `unique_id`,
+            `ds` or `ypred`, holds a `ypred` that is not numeric or is boolean,
+            misses, adds or repeats a key, or holds a non-finite value.
 
     Returns:
         BacktestOutputs: The four frames, one per sidecar file, and any kept folds'
             artifacts.
     """
+    if malformed_forecasts not in _FORECAST_POLICIES:
+        raise ValueError(
+            f"malformed_forecasts must be one of {list(_FORECAST_POLICIES)}, got "
+            f"{malformed_forecasts!r}."
+        )
     # Optional in the tsbricks schema, always declared by the composed config.
     period_col = cast(AggregationConfig, cfg.aggregation).period_col
 
@@ -296,6 +361,9 @@ def compute_backtest_outputs(
         _log.info("fold origin: %s, fold horizon: %s", fold_origin, fold_horizon)
 
         train, val = splits["train"], splits["val"]
+        # Before the model runs: one that mutates its input in place would otherwise
+        # shrink what its forecast is checked against.
+        training_series = train["unique_id"].unique()
 
         # tier and weight at this fold's origin
         tier_df = assign_tiers(
@@ -319,8 +387,10 @@ def compute_backtest_outputs(
         # until a committed regression golden can protect the answer.
         _ = apply_transforms(val, fitted_transforms)  # here for consistency
 
+        # tsbricks copies the hyperparameters one level deep, so a model editing a list
+        # in place would change later folds.
         forecast_df, fitted_df, model_obj = invoke_model(
-            train_t, cfg.model, fold_horizon, future_x_df=exog_df
+            train_t, cfg.model.model_copy(deep=True), fold_horizon, future_x_df=exog_df
         )
         if selected is not None and fold_origin in selected:
             fold_artifacts[fold_origin] = FoldArtifacts(
@@ -328,6 +398,14 @@ def compute_backtest_outputs(
             )
 
         forecast_original_scale = inverse_transforms(forecast_df, fitted_transforms)
+        if malformed_forecasts == "refuse":
+            _require_well_formed_forecast(
+                forecast_original_scale,
+                training_series,
+                fold_origin,
+                fold_horizon,
+                cfg.data.freq,
+            )
         per_fold_forecasts[fold_id] = forecast_original_scale
 
         monthly_rows_df = build_monthly_forecast_vs_actual(
@@ -573,6 +651,8 @@ def backtest_impl(
         calendar_df=calendar_df,
         additional_exog_df=additional_exog_df,
         exog_features=tuple(modeling.model_settings[model_name].exog_features),
+        # Train keeps scoring a malformed forecast until its own handling is decided.
+        malformed_forecasts="none",
     )
 
     # Not sorted(str(...)): 10 sorts before 2, and `2025-4-27` after `2025-05-04`.

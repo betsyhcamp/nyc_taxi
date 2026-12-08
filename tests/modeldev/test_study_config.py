@@ -7,7 +7,13 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from modeldev.study_config import GridSamplerSettings, StudyConfig, _require_a_home
+from fcstnyctaxi.lib.fold_metrics import METRIC_NAMES
+from modeldev.study_config import (
+    OBJECTIVE_METRICS,
+    GridSamplerSettings,
+    StudyConfig,
+    _require_a_home,
+)
 
 LoadVariant = Callable[[dict[str, Any]], StudyConfig]
 
@@ -65,6 +71,24 @@ _SCHEMA_FAULTS = [
         "model.fixed_hyperparameters and search_space",
         id="name_in_fixed_and_searched",
     ),
+    pytest.param(
+        {
+            "benchmark.features.window": 4,
+            "benchmark.fixed_hyperparameters.window": 4,
+        },
+        "benchmark.features and benchmark.fixed_hyperparameters",
+        id="benchmark_name_in_features_and_fixed",
+    ),
+    pytest.param(
+        {"benchmark.save_callable": "stand_in_models.save_nothing"},
+        "benchmark.save_callable",
+        id="benchmark_save",
+    ),
+    pytest.param(
+        {"benchmark.name": "stand_in"},
+        "benchmark.name and model.name",
+        id="role_names_equal",
+    ),
     pytest.param(_N_JOBS_SEARCHED, "search_space.n_jobs", id="n_jobs_searched"),
     pytest.param(
         {
@@ -83,14 +107,24 @@ _SCHEMA_FAULTS = [
         id="lags_searched",
     ),
     pytest.param(
-        {"model.features.exog_features": ["not_a_column"]},
+        {"model.features.exog_features": ["fiscal_month", "unique_id"]},
         "model.features.exog_features",
-        id="exog_outside_trains_rule",
+        id="feature_unique_id",
     ),
     pytest.param(
-        {"inputs.additional_exog": None},
-        "inputs.additional_exog",
-        id="additional_exog_without_its_input",
+        {"model.features.exog_features": ["ds"]},
+        "model.features.exog_features",
+        id="feature_ds",
+    ),
+    pytest.param(
+        {"model.features.exog_features": ["y"]},
+        "model.features.exog_features",
+        id="feature_y",
+    ),
+    pytest.param(
+        {"model.features.exog_features": ["week_sin", "fiscal_month", "week_sin"]},
+        "model.features.exog_features",
+        id="feature_repeated",
     ),
     pytest.param(
         {"search_space.alpha.high": 0.001},
@@ -124,16 +158,6 @@ _SCHEMA_FAULTS = [
         id="int_log_with_zero_low",
     ),
     pytest.param(
-        {"validation_periods.start_months": None},
-        "validation_periods.start_months",
-        id="validation_months_not_listed",
-    ),
-    pytest.param(
-        {"test_periods.start_months": None},
-        "test_periods.start_months",
-        id="test_months_not_listed",
-    ),
-    pytest.param(
         {"validation_periods.start_months": [202502, 202501, 202503]},
         "validation_periods.start_months",
         id="months_not_increasing",
@@ -149,11 +173,27 @@ _SCHEMA_FAULTS = [
         id="different_horizons",
     ),
     pytest.param(
+        {
+            "test_periods.start_months": None,
+            "test_periods.forecast_horizon_months": 1,
+        },
+        "test_periods.forecast_horizon_months",
+        id="different_horizons_one_window_derived",
+    ),
+    pytest.param(
         {"test_periods.start_months": [202503]},
         "test_periods.start_months",
         id="test_not_after_validation",
     ),
     pytest.param({"objective.metric": "mape"}, "objective.metric", id="unknown_metric"),
+    pytest.param(
+        {
+            "objective.metric": "signed_bias_pooled",
+            "reference_metrics": ["wrmae_pooled"],
+        },
+        "objective.metric",
+        id="signed_objective",
+    ),
     pytest.param(
         {"objective.horizon_weights": {}}, "objective.horizon_weights", id="no_weights"
     ),
@@ -171,6 +211,11 @@ _SCHEMA_FAULTS = [
         {"objective.horizon_weights.horizon_2": float("inf")},
         "objective.horizon_weights",
         id="infinite_weight",
+    ),
+    pytest.param(
+        {"objective.horizon_weights": {"horizon_1": 1.0e308, "horizon_2": 1.0e308}},
+        "objective.horizon_weights",
+        id="weight_total_not_finite",
     ),
     pytest.param(
         {"reference_metrics": ["mape"]}, "reference_metrics", id="unknown_reference"
@@ -282,6 +327,17 @@ def test_an_unknown_key_is_refused(load_variant: LoadVariant, dotted: str) -> No
         load_variant({dotted: 1})
 
 
+def test_a_missing_benchmark_is_refused(
+    study_config_yaml: str, load_study_text: Callable[[str], StudyConfig]
+) -> None:
+    """Every study is compared with a benchmark its file declares."""
+    data = yaml.safe_load(study_config_yaml)
+    del data["benchmark"]
+
+    with pytest.raises(ValidationError, match=r"benchmark\n  Field required"):
+        load_study_text(yaml.safe_dump(data, sort_keys=False))
+
+
 def test_a_repeated_key_is_refused(
     study_config_yaml: str, load_study_text: Callable[[str], StudyConfig]
 ) -> None:
@@ -304,6 +360,60 @@ def test_a_local_path_and_no_test_window_are_accepted(
 
     assert config.inputs.panel == "data/panel.parquet"
     assert config.test_periods is None
+
+
+def test_any_column_an_input_may_carry_is_a_feature(load_variant: LoadVariant) -> None:
+    """Which input holds a name is known only once the inputs are read."""
+    config = load_variant({"model.features.exog_features": ["is_quarter_end"]})
+
+    assert config.model.features.exog_features == ["is_quarter_end"]
+
+
+def test_a_file_feature_loads_without_its_input(load_variant: LoadVariant) -> None:
+    """Preparing the study, not loading it, finds the input each feature comes from."""
+    config = load_variant({"inputs.additional_exog": None})
+
+    assert "week_sin" in config.model.features.exog_features
+
+
+@pytest.mark.parametrize(
+    "windows",
+    [
+        ("validation_periods",),
+        ("test_periods",),
+        ("validation_periods", "test_periods"),
+    ],
+    ids=["validation", "test", "both"],
+)
+def test_a_window_may_derive_its_start_months(
+    load_variant: LoadVariant, windows: tuple[str, ...]
+) -> None:
+    """Derived months are known only from the panel, so no order is checked at load."""
+    config = load_variant({f"{window}.start_months": None for window in windows})
+
+    for window in windows:
+        assert getattr(config, window).start_months is None
+
+
+@pytest.mark.parametrize("metric", OBJECTIVE_METRICS)
+def test_each_objective_metric_is_a_registry_metric_a_study_may_minimize(
+    load_variant: LoadVariant, metric: str
+) -> None:
+    """An allowlisted name the registry lacks would load, then fail at scoring."""
+    config = load_variant({"objective.metric": metric, "reference_metrics": []})
+
+    assert metric in METRIC_NAMES
+    assert config.objective.metric == metric
+
+
+def test_the_signed_metrics_remain_reference_metrics(load_variant: LoadVariant) -> None:
+    """A signed bias is worth reading beside the objective, though never minimized."""
+    signed = [name for name in METRIC_NAMES if name not in OBJECTIVE_METRICS]
+
+    config = load_variant({"reference_metrics": signed})
+
+    assert signed
+    assert config.reference_metrics == signed
 
 
 def test_an_integer_in_a_float_ranges_grid_is_accepted(
@@ -332,7 +442,11 @@ def test_a_yaml_list_loads_in_each_sequence_field(load_variant: LoadVariant) -> 
     """Strict validation refuses a YAML list for a tuple field."""
     artifacts = [date(2025, 1, 5), date(2025, 1, 12)]
     config = load_variant(
-        {"reference_metrics": ["wrmae_pooled"], "fold_artifacts": artifacts}
+        {
+            "reference_metrics": ["wrmae_pooled"],
+            "model.features.exog_features": ["fiscal_month", "week_sin"],
+            "fold_artifacts": artifacts,
+        }
     )
 
     assert config.reference_metrics == ["wrmae_pooled"]
@@ -419,27 +533,18 @@ def test_numeric_looking_text_is_refused_with_unquoting_offered_only_if_meant(
     assert message.endswith("If a number was meant, drop the quotes.")
 
 
-@pytest.mark.parametrize(
-    ("edits", "expected"),
-    [
-        ({"objective.metric": "wrmae_pooled", "reference_metrics": ["wape"]}, True),
-        ({"reference_metrics": ["wrmae_pooled"]}, True),
-        ({"reference_metrics": ["signed_bias_pooled"]}, False),
-    ],
-    ids=["relative_objective", "relative_reference", "both_absolute"],
-)
-def test_needs_benchmark_when_the_objective_or_a_reference_is_relative(
-    load_variant: LoadVariant, edits: dict[str, Any], expected: bool
-) -> None:
-    """A relative metric scores against naive, whose row the study must then run."""
-    assert load_variant(edits).needs_benchmark is expected
-
-
 # ================================================
 # The callable checks: homes, resolving, and the endpoint's signature
 # ================================================
 
-_CALLABLE_FIELDS = ["fit_predict_callable", "fit_callable", "save_callable"]
+# The benchmark's save_callable is refused by the schema, before any callable check.
+_CALLABLE_FIELDS = [
+    "model.fit_predict_callable",
+    "model.fit_callable",
+    "model.save_callable",
+    "benchmark.fit_predict_callable",
+    "benchmark.fit_callable",
+]
 _ZERO_SHOT = {
     "model.fit_predict_callable": "stand_in_models.zero_shot_fit_predict",
     "model.fit_callable": None,
@@ -478,9 +583,9 @@ def test_a_callable_outside_every_home_is_refused_before_import(
 ) -> None:
     """A missing module refused by the homes check, not an import, proves the order."""
     with pytest.raises(
-        ValueError, match=re.escape(f"model.{field} {dotted_path!r} is outside")
+        ValueError, match=re.escape(f"{field} {dotted_path!r} is outside")
     ) as error:
-        load_variant({f"model.{field}": dotted_path})
+        load_variant({field: dotted_path})
 
     assert "pipeline contract" in str(error.value)
 
@@ -499,9 +604,9 @@ def test_a_callable_that_does_not_resolve_is_refused_naming_the_field(
 ) -> None:
     """dynamic_import's own error reaches the author, under the field that names it."""
     with pytest.raises(
-        ValueError, match=re.escape(f"model.{field} {dotted_path!r} does not resolve")
+        ValueError, match=re.escape(f"{field} {dotted_path!r} does not resolve")
     ) as error:
-        load_variant({f"model.{field}": dotted_path})
+        load_variant({field: dotted_path})
 
     assert raised in str(error.value)
 
@@ -529,6 +634,50 @@ def test_a_loose_callable_without_a_fit_is_refused(load_variant: LoadVariant) ->
         )
 
 
+def test_a_loose_benchmark_without_a_fit_is_refused(
+    load_variant: LoadVariant,
+) -> None:
+    """The benchmark's endpoint is held to the model's rule."""
+    with pytest.raises(
+        ValueError,
+        match=re.escape("benchmark.fit_predict_callable 'stand_in_models.loose")
+        + ".*declare the fit callable, or make the callable strict",
+    ):
+        load_variant(
+            {"benchmark.fit_predict_callable": "stand_in_models.loose_fit_predict"}
+        )
+
+
+def test_a_benchmark_thread_count_above_1_is_refused_beside_a_model_at_1(
+    load_variant: LoadVariant,
+) -> None:
+    """The benchmark's own settings decide its n_jobs, not the model's."""
+    with pytest.raises(
+        ValueError, match="would run n_jobs=2.*benchmark.fixed_hyperparameters.n_jobs"
+    ):
+        load_variant(
+            {
+                "model.fixed_hyperparameters.n_jobs": 1,
+                "benchmark.fit_predict_callable": (
+                    "stand_in_models.threaded_mean_fit_predict"
+                ),
+            }
+        )
+
+
+def test_a_required_benchmark_parameter_names_the_benchmarks_field(
+    load_variant: LoadVariant,
+) -> None:
+    """The fix goes in the benchmark's block, so the message says so."""
+    with pytest.raises(
+        ValueError,
+        match=re.escape("requires ['freq']")
+        + ".*"
+        + re.escape("set them in benchmark.fixed_hyperparameters"),
+    ):
+        load_variant({"benchmark.fixed_hyperparameters": {}})
+
+
 def test_the_delegating_pair_is_checked_against_its_fit(
     load_variant: LoadVariant,
 ) -> None:
@@ -553,8 +702,10 @@ def test_a_zero_shot_callable_with_no_fit_and_no_n_jobs_is_accepted(
         {"model.features.window": 4},
         {"model.fixed_hyperparameters.gamma": 1.0},
         {"search_space.gamma": {"type": "float", "low": 0.1, "high": 1.0}},
+        {"benchmark.features.window": 4},
+        {"benchmark.fixed_hyperparameters.gamma": 1.0},
     ],
-    ids=["features", "fixed", "searched"],
+    ids=["features", "fixed", "searched", "benchmark_features", "benchmark_fixed"],
 )
 def test_a_name_the_endpoint_lacks_is_refused(
     load_variant: LoadVariant, edits: dict[str, Any]
@@ -614,9 +765,9 @@ def test_a_path_to_something_not_callable_is_refused(
     """A module imports cleanly and fails only when the study first calls it."""
     with pytest.raises(
         ValueError,
-        match=re.escape(f"model.{field} 'stand_in_models.pd' is not callable"),
+        match=re.escape(f"{field} 'stand_in_models.pd' is not callable"),
     ):
-        load_variant({f"model.{field}": "stand_in_models.pd"})
+        load_variant({field: "stand_in_models.pd"})
 
 
 def test_a_required_parameter_the_study_does_not_supply_is_refused(
@@ -639,6 +790,28 @@ def test_a_strict_wrapper_of_a_declared_fit_must_take_every_hyperparameter(
     ):
         load_variant(
             {"model.fit_predict_callable": "stand_in_models.zero_shot_fit_predict"}
+        )
+
+
+def test_a_benchmarks_strict_wrapper_of_a_declared_fit_must_take_its_names(
+    load_variant: LoadVariant,
+) -> None:
+    """The benchmark's wrapper receives its hyperparameters first, as the model's."""
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "benchmark.fixed_hyperparameters names ['n_jobs'], which "
+            "benchmark.fit_predict_callable"
+        ),
+    ):
+        load_variant(
+            {
+                "benchmark.fit_predict_callable": (
+                    "stand_in_models.zero_shot_fit_predict"
+                ),
+                "benchmark.fit_callable": "stand_in_models.delegating_fit",
+                "benchmark.fixed_hyperparameters.n_jobs": 1,
+            }
         )
 
 

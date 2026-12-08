@@ -1,6 +1,6 @@
 # An example study config file to copy; modeldev/README.md explains each field.
-# The inputs and months are placeholders that pass validation: set them from the
-# panel's calendar before a real study.
+# The inputs are placeholders that pass validation: point them at a Feature run
+# before a real study. Both windows derive their months from the panel.
 inputs:
   panel: gs://<bucket>/dev/feature/<feature_run_id>/time_series.parquet
   calendar: gs://<bucket>/dev/feature/<feature_run_id>/fiscal_calendar.parquet
@@ -17,6 +17,12 @@ model:
     rolling_mean_window: 4 # searchable; held fixed here by choice
   fixed_hyperparameters: {freq: W-SUN, n_jobs: 1}
 
+benchmark:
+  name: naive
+  fit_predict_callable: fcstnyctaxi.models.naive.naive_weekly
+  features: {}
+  fixed_hyperparameters: {freq: W-SUN}
+
 # mlforecast's xgboost_space, adapted: its learning_rate floor of 0.001 cannot converge
 # within its 1,000-tree cap. min_child_weight is a hessian sum under the L1 loss, not a
 # row count, so narrow its range after a first study.
@@ -31,12 +37,12 @@ search_space:
   reg_alpha:        {type: float, low: 1.0e-8, high: 1.0,   log: true}
 
 validation_periods:
-  start_months: [202501, 202502, 202503, 202504, 202505, 202506, 202507, 202508]
+  start_months: null
   n_start_months: 8
   start_month_step: 1
   forecast_horizon_months: 2
 test_periods:
-  start_months: [202510, 202511]
+  start_months: null
   n_start_months: 2
   start_month_step: 1
   forecast_horizon_months: 2

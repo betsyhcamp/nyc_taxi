@@ -1,5 +1,6 @@
 import dataclasses
 import json
+import re
 from pathlib import Path
 from typing import Any, cast
 
@@ -16,6 +17,7 @@ from fcstnyctaxi.core.train.backtest_impl import (
     BacktestOutputs,
     BacktestSummary,
     FoldArtifacts,
+    MalformedForecastError,
     _build_manifest,
     _origin_label,
     backtest_impl,
@@ -80,6 +82,9 @@ _exog_columns_seen: list[list[str] | None] = []
 _artifacts_returned: list[tuple[pd.Timestamp, pd.DataFrame, object]] = []
 """Each artifact fake's training end, fitted values and model, as it returned them."""
 
+_lags_seen: list[list[int]] = []
+"""The ``lags`` each call of the lag-appending fake was handed, before it appended."""
+
 
 @pytest.fixture(autouse=True)
 def _reset_fit_calls() -> None:
@@ -87,6 +92,7 @@ def _reset_fit_calls() -> None:
     _fit_calls.clear()
     _exog_columns_seen.clear()
     _artifacts_returned.clear()
+    _lags_seen.clear()
 
 
 def _fake_model_callable(
@@ -127,6 +133,73 @@ def _fake_model_with_artifacts(
     model = object()
     _artifacts_returned.append((train_df["ds"].max(), fitted, model))
     return forecast, fitted, model
+
+
+def _faulty_model_callable(
+    train_df: pd.DataFrame,
+    horizon: int,
+    future_x_df: pd.DataFrame | None = None,
+    fault: str = "none",
+    **kwargs: Any,
+) -> pd.DataFrame:
+    """The forecast-only fake's forecast, with ``fault`` applied to its first series
+    or to a whole column."""
+    forecast = _fake_model_callable(train_df, horizon, future_x_df)
+    rows = forecast.index[forecast["unique_id"] == forecast["unique_id"].iloc[0]]
+    week = pd.Timedelta(weeks=1)
+    if fault == "omit_series":
+        return forecast.drop(rows).reset_index(drop=True)
+    if fault == "omit_all":
+        return forecast.iloc[:0]
+    if fault == "extra_week":
+        extra = forecast.loc[rows[-1:]].copy()
+        extra["ds"] += week
+        return pd.concat([forecast, extra], ignore_index=True)
+    if fault == "appended_repeat":
+        return pd.concat([forecast, forecast.loc[rows[:1]]], ignore_index=True)
+    if fault == "shifted_week":
+        forecast.loc[rows, "ds"] += week
+    if fault == "repeat_in_place":
+        forecast.loc[rows[-1], "ds"] = forecast.loc[rows[0], "ds"]
+    if fault == "not_a_number":
+        forecast.loc[rows[0], "ypred"] = np.nan
+    if fault == "infinite":
+        forecast.loc[rows[0], "ypred"] = np.inf
+    if fault in ("no_unique_id", "no_ds", "no_ypred"):
+        return forecast.drop(columns=fault.removeprefix("no_"))
+    if fault in ("na_object", "failed_text", "numeric_text"):
+        forecast["ypred"] = forecast["ypred"].astype(object)
+        value = {"na_object": pd.NA, "failed_text": "failed", "numeric_text": "1"}
+        forecast.loc[rows[0], "ypred"] = value[fault]
+    if fault == "booleans":
+        forecast["ypred"] = forecast["ypred"] > 0
+    return forecast
+
+
+def _lag_appending_model_callable(
+    train_df: pd.DataFrame,
+    horizon: int,
+    future_x_df: pd.DataFrame | None = None,
+    lags: list[int] | None = None,
+    **kwargs: Any,
+) -> pd.DataFrame:
+    """Records the ``lags`` it was handed, then appends to them in place."""
+    assert lags is not None
+    _lags_seen.append(list(lags))
+    lags.append(0)
+    return _fake_model_callable(train_df, horizon, future_x_df)
+
+
+def _input_mutating_model_callable(
+    train_df: pd.DataFrame,
+    horizon: int,
+    future_x_df: pd.DataFrame | None = None,
+    **kwargs: Any,
+) -> pd.DataFrame:
+    """Drops series ``a`` from the frame it was handed, in place, then forecasts the
+    rest."""
+    train_df.drop(train_df.index[train_df["unique_id"] == "a"], inplace=True)
+    return _fake_model_callable(train_df, horizon, future_x_df)
 
 
 @pytest.fixture
@@ -224,6 +297,7 @@ def test_the_fold_loop_produces_one_origin_per_configured_origin(
         calendar_df=calendar_df,
         additional_exog_df=exog_file_df,
         exog_features=_NO_EXOG,
+        malformed_forecasts="none",
     )
 
     assert len(_fit_calls) == len(_TWO_ORIGINS)
@@ -251,6 +325,7 @@ def test_only_the_configured_columns_reach_the_model(
         calendar_df=calendar_df,
         additional_exog_df=exog_file_df,
         exog_features=selected,
+        malformed_forecasts="none",
     )
 
     assert _exog_columns_seen == [["unique_id", "ds", *selected]]
@@ -271,9 +346,31 @@ def test_a_model_with_no_features_is_handed_no_frame(
         calendar_df=calendar_df,
         additional_exog_df=exog_file_df,
         exog_features=_NO_EXOG,
+        malformed_forecasts="none",
     )
 
     assert _exog_columns_seen == [None] * len(_TWO_ORIGINS)
+
+
+def test_a_model_editing_its_lags_leaves_the_next_folds_lags_unchanged(
+    ts_df: pd.DataFrame, calendar_df: pd.DataFrame, modeling: TrainModelingConfig
+) -> None:
+    """tsbricks copies the hyperparameters one level deep, so a list is shared."""
+    cfg = _cfg(_TWO_ORIGINS, fake="_lag_appending_model_callable")
+    cast(dict, cfg.model.hyperparameters)["lags"] = [1, 2]
+
+    compute_backtest_outputs(
+        cfg=cfg,
+        tiering=modeling.tiering,
+        weighting=modeling.weighting,
+        ts_df=ts_df,
+        calendar_df=calendar_df,
+        additional_exog_df=None,
+        exog_features=_NO_EXOG,
+        malformed_forecasts="none",
+    )
+
+    assert _lags_seen == [[1, 2]] * len(_TWO_ORIGINS)
 
 
 # ================================================
@@ -319,6 +416,7 @@ def _tier_and_weight_of_a(
         calendar_df=calendar_df,
         additional_exog_df=None,
         exog_features=_NO_EXOG,
+        malformed_forecasts="none",
     )
     rows = outputs.monthly_series
     row = rows.loc[rows["unique_id"] == "time_series_a"].iloc[0]
@@ -393,6 +491,7 @@ def _run_keeping(
         calendar_df=calendar_df,
         additional_exog_df=None,
         exog_features=_NO_EXOG,
+        malformed_forecasts="none",
         return_fold_artifacts=return_fold_artifacts,
     )
 
@@ -509,7 +608,180 @@ def test_a_selection_naming_one_origin_outside_the_call_raises_before_the_loop(
             calendar_df=calendar_df,
             additional_exog_df=None,
             exog_features=_NO_EXOG,
+            malformed_forecasts="none",
             return_fold_artifacts=frozenset(_ORIGINS),
+        )
+
+    assert _fit_calls == []
+
+
+# ================================================
+# compute_backtest_outputs: a malformed forecast
+#
+# Week 7 ends a month; week 9 is a month's second week. The faulty fake changes only
+# the first series, a.
+# ================================================
+
+_FAULT_KINDS = ("missing", "extra", "repeated", "non-finite")
+
+
+def _faulty_cfg(origin: tuple[int, int], fault: str) -> BacktestConfig:
+    """`_cfg` for the faulty fake at one origin, its fault chosen by hyperparameter."""
+    cfg = _cfg([origin], fake="_faulty_model_callable")
+    cast(dict, cfg.model.hyperparameters)["fault"] = fault
+    return cfg
+
+
+def _run_with_policy(
+    cfg: BacktestConfig,
+    ts_df: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    modeling: TrainModelingConfig,
+    malformed_forecasts: Any,
+) -> BacktestOutputs:
+    return compute_backtest_outputs(
+        cfg=cfg,
+        tiering=modeling.tiering,
+        weighting=modeling.weighting,
+        ts_df=ts_df,
+        calendar_df=calendar_df,
+        additional_exog_df=None,
+        exog_features=_NO_EXOG,
+        malformed_forecasts=malformed_forecasts,
+    )
+
+
+@pytest.mark.parametrize(
+    ("fault", "origin", "kinds"),
+    [
+        ("omit_series", (7, 2), {"missing"}),
+        ("omit_series", (9, 2), {"missing"}),
+        ("extra_week", (7, 2), {"extra"}),
+        ("appended_repeat", (7, 2), {"repeated"}),
+        ("shifted_week", (7, 2), {"missing", "extra"}),
+        ("repeat_in_place", (7, 2), {"missing", "repeated"}),
+        ("not_a_number", (7, 2), {"non-finite"}),
+        ("infinite", (7, 2), {"non-finite"}),
+    ],
+    ids=[
+        "month_end_omission",
+        "mid_month_omission",
+        "extra_week",
+        "appended_repeat",
+        "shifted_week",
+        "repeat_in_place",
+        "not_a_number",
+        "infinite",
+    ],
+)
+def test_each_forecast_fault_is_refused_naming_its_origin_and_kind(
+    ts_df: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    modeling: TrainModelingConfig,
+    fault: str,
+    origin: tuple[int, int],
+    kinds: set[str],
+) -> None:
+    """The rollup would score a missing or non-finite week as zero."""
+    with pytest.raises(MalformedForecastError) as error:
+        _run_with_policy(
+            _faulty_cfg(origin, fault), ts_df, calendar_df, modeling, "refuse"
+        )
+
+    message = str(error.value)
+    assert f"origin {_WEEKS[origin[0]].date()}" in message
+    assert {
+        kind for kind in _FAULT_KINDS if f" {kind}, first [('a', " in message
+    } == kinds
+
+
+@pytest.mark.parametrize(
+    ("fault", "named"),
+    [
+        ("no_unique_id", "['unique_id']"),
+        ("no_ds", "['ds']"),
+        ("no_ypred", "['ypred']"),
+        ("na_object", "object"),
+        ("failed_text", "object"),
+        ("numeric_text", "object"),
+        ("booleans", "bool"),
+    ],
+)
+def test_a_forecast_missing_a_column_or_holding_non_numbers_is_refused(
+    ts_df: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    modeling: TrainModelingConfig,
+    fault: str,
+    named: str,
+) -> None:
+    """Each raised a bare pandas or numpy error, or (booleans) was scored as 0 and 1."""
+    with pytest.raises(MalformedForecastError, match=re.escape(named)) as error:
+        _run_with_policy(
+            _faulty_cfg((7, 2), fault), ts_df, calendar_df, modeling, "refuse"
+        )
+
+    assert f"origin {_WEEKS[7].date()}" in str(error.value)
+
+
+def test_a_large_fault_lists_fewer_keys_than_it_counts(
+    ts_df: pd.DataFrame, calendar_df: pd.DataFrame, modeling: TrainModelingConfig
+) -> None:
+    """Every key at 40,000 series made a 20 MB message."""
+    with pytest.raises(MalformedForecastError, match="6 missing") as error:
+        _run_with_policy(
+            _faulty_cfg((7, 2), "omit_all"), ts_df, calendar_df, modeling, "refuse"
+        )
+
+    assert str(error.value).count("Timestamp(") < 6
+
+
+def test_a_series_starting_after_the_origin_owes_nothing(
+    ts_df: pd.DataFrame, calendar_df: pd.DataFrame, modeling: TrainModelingConfig
+) -> None:
+    """No model can forecast a series it has never seen."""
+    late = ts_df[ts_df["unique_id"] == "c"].assign(unique_id="d").iloc[8:]
+    panel = pd.concat([ts_df, late], ignore_index=True)
+    assert late["ds"].min() > _WEEKS[7]
+
+    outputs = _run_with_policy(
+        _faulty_cfg((7, 2), "none"), panel, calendar_df, modeling, "refuse"
+    )
+
+    assert "d" not in set(outputs.raw_cv_forecasts["unique_id"])
+
+
+def test_a_model_dropping_a_series_from_its_own_input_is_still_refused(
+    ts_df: pd.DataFrame, calendar_df: pd.DataFrame, modeling: TrainModelingConfig
+) -> None:
+    """The expected series are read before the model can change them."""
+    with pytest.raises(MalformedForecastError, match=r"missing, first \[\('a', "):
+        _run_with_policy(
+            _cfg([(7, 2)], fake="_input_mutating_model_callable"),
+            ts_df,
+            calendar_df,
+            modeling,
+            "refuse",
+        )
+
+
+def test_none_scores_a_malformed_forecast_as_given(
+    ts_df: pd.DataFrame, calendar_df: pd.DataFrame, modeling: TrainModelingConfig
+) -> None:
+    """Train's handling of a malformed forecast is undecided, so it keeps today's."""
+    outputs = _run_with_policy(
+        _faulty_cfg((7, 2), "omit_series"), ts_df, calendar_df, modeling, "none"
+    )
+
+    assert "a" not in set(outputs.raw_cv_forecasts["unique_id"])
+
+
+def test_an_unknown_policy_is_refused_before_the_loop(
+    ts_df: pd.DataFrame, calendar_df: pd.DataFrame, modeling: TrainModelingConfig
+) -> None:
+    """A misspelled policy must never switch the check off silently."""
+    with pytest.raises(ValueError, match="malformed_forecasts must be one of"):
+        _run_with_policy(
+            _faulty_cfg((7, 2), "none"), ts_df, calendar_df, modeling, "refused"
         )
 
     assert _fit_calls == []
@@ -541,6 +813,7 @@ def test_repeated_forecast_origins_raise_before_the_loop(
             calendar_df=calendar_df,
             additional_exog_df=exog_file_df,
             exog_features=_NO_EXOG,
+            malformed_forecasts="none",
         )
 
     assert _fit_calls == []
@@ -574,6 +847,7 @@ def test_a_fold_count_disagreeing_with_the_pairs_raises_before_the_loop(
             calendar_df=calendar_df,
             additional_exog_df=exog_file_df,
             exog_features=_NO_EXOG,
+            malformed_forecasts="none",
         )
 
     assert _fit_calls == []
@@ -610,6 +884,7 @@ def test_an_unmapped_fold_id_raises_instead_of_nulling_the_origin(
             calendar_df=calendar_df,
             additional_exog_df=exog_file_df,
             exog_features=_NO_EXOG,
+            malformed_forecasts="none",
         )
 
 
@@ -640,6 +915,7 @@ def test_duplicate_monthly_series_keys_raise(
             calendar_df=calendar_df,
             additional_exog_df=exog_file_df,
             exog_features=_NO_EXOG,
+            malformed_forecasts="none",
         )
 
 
@@ -867,6 +1143,7 @@ def full_outputs(
         calendar_df=full_calendar,
         additional_exog_df=_additional_exog_over(full_panel, full_calendar),
         exog_features=tuple(modeling.model_settings[MODEL_NAME].exog_features),
+        malformed_forecasts="none",
     )
 
 
@@ -1156,6 +1433,25 @@ def test_the_impl_passes_what_its_modeling_config_declares(
     assert seen["tiering"] == _TIERING
     assert seen["weighting"] == _WEIGHTING
     assert seen["exog_features"] == ("count_workdays",)
+
+
+def test_the_impl_scores_a_malformed_forecast_as_before(
+    staged: dict[str, Any], full_cfg: BacktestConfig, full_panel: pd.DataFrame
+) -> None:
+    """Train's handling of a malformed forecast is undecided, so its run completes."""
+    cfg = full_cfg.model_dump(by_alias=True, exclude_none=True)
+    cfg["model"] = {
+        "fit_predict_callable": "test_backtest_impl._faulty_model_callable",
+        "hyperparameters": {"freq": "W-SUN", "fault": "omit_series"},
+    }
+    save_config(
+        cfg, staged["compose_configs_dir"] / composed_config_filename(MODEL_NAME)
+    )
+
+    backtest_impl(**staged)
+
+    raw = pd.read_parquet(staged["out_dir"] / _OUTPUT_FILENAMES["raw_cv_forecasts"])
+    assert full_panel["unique_id"].min() not in set(raw["unique_id"])
 
 
 def test_the_manifest_agrees_with_the_files_beside_it(completed_run: Path) -> None:
