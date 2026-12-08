@@ -279,7 +279,8 @@ class GridSamplerSettings(BaseModel):
     grid: dict[str, list[float | int]]
 
 
-_BLOCKS = ("model", "benchmark")
+BLOCKS: tuple[str, ...] = ("model", "benchmark")
+"""The study config's model blocks; every loop over them reads this tuple."""
 
 
 def _hyperparameter_places(
@@ -349,7 +350,7 @@ class StudyConfig(BaseModel):
 
     @model_validator(mode="after")
     def _each_name_in_one_place(self) -> "StudyConfig":
-        for block in _BLOCKS:
+        for block in BLOCKS:
             places = _hyperparameter_places(self, block)
             for first, second in itertools.combinations(places, 2):
                 shared = sorted(set(places[first]) & set(places[second]))
@@ -622,7 +623,7 @@ def _check_callables(config: StudyConfig) -> None:
     """Every home in both blocks before any import, then each block's endpoint: its
     fit when one is declared. A declared fit's wrapper is checked too, since tsbricks
     hands it the hyperparameters first."""
-    declared = {block: _declared_callables(config, block) for block in _BLOCKS}
+    declared = {block: _declared_callables(config, block) for block in BLOCKS}
     for fields in declared.values():
         for field, path in fields.items():
             _require_a_home(field, path)

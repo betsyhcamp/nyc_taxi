@@ -34,7 +34,7 @@ from modeldev._train import (
     trim_to_allowlist,
 )
 from modeldev.resolved_study import ResolvedStudy, canonical_json, study_content
-from modeldev.study_config import StudyConfig, StudyModel
+from modeldev.study_config import BLOCKS, StudyConfig, StudyModel
 
 # What the study's code reads off the calendar: the backtest and evaluate read ds,
 # fiscal_year_month and origin_month_fraction_elapsed; enumerate_origins all five.
@@ -102,13 +102,12 @@ def _require_the_resolved_pair(config: StudyConfig, study: dict[str, Any]) -> No
 
 
 def _named_features(config: StudyConfig) -> list[str]:
-    """Both blocks' features, in order, each once."""
+    """Every block's features, in order, each once."""
     return list(
         dict.fromkeys(
-            [
-                *config.model.features.exog_features,
-                *config.benchmark.features.exog_features,
-            ]
+            feature
+            for block in BLOCKS
+            for feature in getattr(config, block).features.exog_features
         )
     )
 
@@ -124,7 +123,7 @@ def _require_features_present(
     columns = "; ".join(
         f"{name} holds {list(frame.columns)}" for name, frame in inputs.items()
     )
-    for block in ("model", "benchmark"):
+    for block in BLOCKS:
         settings: StudyModel = getattr(config, block)
         for feature in settings.features.exog_features:
             holders = [name for name, frame in inputs.items() if feature in frame]
