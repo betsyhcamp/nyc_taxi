@@ -452,6 +452,25 @@ def _narrowed_pairs(
     return [pair for pair in pairs if pd.Timestamp(pair["origin"]) in origins]
 
 
+def _composed_config(
+    prepared: PreparedStudy,
+    block: Block,
+    sampled: dict[str, Any],
+    pairs: list[dict[str, Any]],
+) -> Any:
+    """The backtest config a block runs with on ``pairs``; a record saves the same."""
+    settings: StudyModel = getattr(prepared.config, block)
+    return merge_configs(
+        *_config_parts(
+            prepared.data_layer,
+            prepared.backtest_layer,
+            settings.fit_predict_callable,
+            _hyperparameters(settings, sampled),
+            pairs,
+        )
+    )
+
+
 def _backtest(
     prepared: PreparedStudy,
     *,
@@ -464,15 +483,7 @@ def _backtest(
     """One block's backtest over a window's origins, refusing malformed forecasts."""
     settings: StudyModel = getattr(prepared.config, block)
     pairs = _narrowed_pairs(prepared.pairs[window], window, origins)
-    cfg = merge_configs(
-        *_config_parts(
-            prepared.data_layer,
-            prepared.backtest_layer,
-            settings.fit_predict_callable,
-            _hyperparameters(settings, sampled),
-            pairs,
-        )
-    )
+    cfg = _composed_config(prepared, block, sampled, pairs)
     _check_cross_field(cfg)
     try:
         return compute_backtest_outputs(

@@ -1,14 +1,28 @@
 """A record's files and its comparable-group key: the contract any producer of
 records follows."""
 
+import dataclasses
+import json
+from datetime import UTC, datetime
 from hashlib import sha256
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 
 import pandas as pd
+from tsbricks.runner import dynamic_import
 
-from modeldev.evaluation import _CALENDAR_COLUMNS, PreparedStudy
+from modeldev._train import save_config
+from modeldev.evaluation import (
+    _CALENDAR_COLUMNS,
+    Evaluation,
+    PreparedStudy,
+    _composed_config,
+)
 from modeldev.resolved_study import ResolvedStudy, study_config_hash
 from modeldev.study_config import GROUP_PROTOCOL_KEYS
+
+RECORD_FOLDERS = {"validation": "validation", "test": "sealed_test"}
+"""Each window's record folder, under the study folder."""
 
 # The protocol's settings, less where the inputs live and where a study uploads.
 _PROTOCOL_KEYS = tuple(
@@ -86,3 +100,83 @@ def comparable_group_key(
             prepared.config.validation_periods.forecast_horizon_months,
         ),
     }
+
+
+def _write_fold_artifacts(
+    record: Path, prepared: PreparedStudy, evaluation: Evaluation
+) -> None:
+    """Each kept fold's fitted values and saved model, in a folder made only when
+    something goes in it."""
+    save_callable = prepared.config.model.save_callable
+    for origin, fold in (evaluation.backtest.fold_artifacts or {}).items():
+        folder = record / "fold_artifacts" / origin.date().isoformat()
+        if fold.fitted_values is not None:
+            folder.mkdir(parents=True)
+            fold.fitted_values.to_parquet(folder / "fitted_values.parquet", index=False)
+        if save_callable is not None:
+            # Made here, not by the save, as final_fit_impl does.
+            (folder / "model").mkdir(parents=True)
+            dynamic_import(save_callable)(fold.model, folder / "model")
+
+
+def write_record(
+    study_dir: Path,
+    prepared: PreparedStudy,
+    evaluation: Evaluation,
+    *,
+    window: Literal["validation", "test"],
+    comparable_group: dict[str, str],
+    started_at: datetime,
+    finished_at: datetime,
+) -> Path:
+    """Write one configuration's scores on one whole window as a record.
+
+    Train's backtest and evaluate files keep Train's names. ``manifest.json`` is
+    written last, so a record whose writer fails reads as incomplete.
+
+    Args:
+        study_dir: The study folder.
+        prepared: ``prepare_study``'s result.
+        evaluation: The record call's result on ``window``.
+        window: The window scored.
+        comparable_group: ``comparable_group_key`` of the study.
+        started_at: When the record call began.
+        finished_at: When it ended.
+
+    Raises:
+        FileExistsError: If the window's record folder exists.
+
+    Returns:
+        Path: The record folder.
+    """
+    record = study_dir / RECORD_FOLDERS[window]
+    record.mkdir(exist_ok=False)
+    backtest = evaluation.backtest
+    frames = {
+        "monthly_series": backtest.monthly_series,
+        "monthly_forecast_components": backtest.monthly_forecast_components,
+        "raw_cv_forecasts": backtest.raw_cv_forecasts,
+        **{
+            field.name: getattr(evaluation.scores, field.name)
+            for field in dataclasses.fields(evaluation.scores)
+        },
+        "fiscal_calendar": prepared.calendar,
+        "benchmark_monthly_series": prepared.benchmark_monthly_series[window],
+    }
+    for name, frame in frames.items():
+        frame.to_parquet(record / f"{name}.parquet", index=False)
+    save_config(
+        _composed_config(prepared, "model", {}, list(prepared.pairs[window])),
+        record / "composed_config.yaml",
+    )
+    _write_fold_artifacts(record, prepared, evaluation)
+    manifest = {
+        "started_at": started_at.astimezone(UTC).isoformat(),
+        "finished_at": finished_at.astimezone(UTC).isoformat(),
+        "comparable_group": comparable_group,
+        # generate_origins_for_periods deduplicates shared origins, so the composed
+        # config cannot give these back.
+        "start_months": list(prepared.start_months[window]),
+    }
+    (record / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    return record

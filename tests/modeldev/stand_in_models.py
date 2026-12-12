@@ -299,10 +299,15 @@ def model_returning_fit_predict(
     freq: str,
     future_x_df: pd.DataFrame | None = None,
     **hyperparameters: Any,
-) -> tuple[pd.DataFrame, None, dict[str, Any]]:
-    """``delegating_fit_predict``, returning ``delegating_fit``'s model too."""
+) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:
+    """``delegating_fit_predict``, returning in-sample fitted values and
+    ``delegating_fit``'s model too."""
     model = delegating_fit(train_df, freq, exog_df=future_x_df, **hyperparameters)
-    return _repeat_last(train_df, horizon, freq), None, model
+    # A model builds its own frame, so train_df's row labels do not carry over.
+    fitted = (
+        train_df[["unique_id", "ds"]].assign(ypred=train_df["y"]).reset_index(drop=True)
+    )
+    return _repeat_last(train_df, horizon, freq), fitted, model
 
 
 def withholding_fit_predict(

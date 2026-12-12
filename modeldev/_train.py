@@ -18,6 +18,7 @@ from fcstnyctaxi.lib.config.composition import (
     _check_no_dropped_keys,
     _deep_merge,
     merge_configs,
+    save_config,
 )
 from fcstnyctaxi.lib.config.loading import _load_config_file
 from fcstnyctaxi.lib.fold_metrics import METRIC_NAMES, RELATIVE_METRIC_FNS
@@ -68,5 +69,6 @@ __all__ = [
     "merge_configs",
     "mint_run_id",
     "require_git_hash",
+    "save_config",
     "trim_to_allowlist",
 ]
