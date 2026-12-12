@@ -65,7 +65,13 @@ def test_a_study_with_no_test_window_records_validation_alone(
     study_root: Path, local_study: LocalStudy
 ) -> None:
     """Asking for a test record would fail only after validation's expensive work."""
-    study_dir = run_fixed(local_study({"search": None, "test_periods": None}))
+    study_file = local_study({"search": None, "test_periods": None})
+    study_dir = run_fixed(study_file)
+    log = (study_dir / "study.log").read_text()
+
+    # A notebook runs several studies in one process; each log holds only its own.
+    run_fixed(study_file)
 
     assert (study_dir / "validation" / "manifest.json").exists()
     assert not (study_dir / "sealed_test").exists()
+    assert (study_dir / "study.log").read_text() == log

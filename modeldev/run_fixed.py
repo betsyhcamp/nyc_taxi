@@ -3,18 +3,44 @@
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
-from modeldev._train import get_project_root_dir
-from modeldev.evaluation import evaluate_configuration, prepare_study
+from modeldev.evaluation import PreparedStudy, evaluate_configuration, prepare_study
 from modeldev.records import comparable_group_key, write_record
 from modeldev.resolved_study import resolve_study
 from modeldev.study_config import load_study_config
 from modeldev.study_directory import (
+    STUDIES_FOLDER,
     create_study_directory,
     read_inputs,
     write_snapshots,
     write_sources,
 )
+
+
+def _record(
+    study_dir: Path,
+    prepared: PreparedStudy,
+    window: Literal["validation", "test"],
+    key: dict[str, str],
+) -> float:
+    """Score and record one window, returning its seconds. The evaluation and its fold
+    models are released on return."""
+    started_at = datetime.now(UTC)
+    evaluation = evaluate_configuration(
+        prepared, sampled={}, window=window, purpose="record"
+    )
+    finished_at = datetime.now(UTC)
+    write_record(
+        study_dir,
+        prepared,
+        evaluation,
+        window=window,
+        comparable_group=key,
+        started_at=started_at,
+        finished_at=finished_at,
+    )
+    return (finished_at - started_at).total_seconds()
 
 
 def run_fixed(study_file: Path) -> Path:
@@ -60,25 +86,10 @@ def run_fixed(study_file: Path) -> Path:
         key = comparable_group_key(prepared, resolved)
         # Validation first; prepared.pairs holds test first.
         for window in ("validation", "test"):
-            if window not in prepared.pairs:
-                continue
-            started_at = datetime.now(UTC)
-            evaluation = evaluate_configuration(
-                prepared, sampled={}, window=window, purpose="record"
-            )
-            finished_at = datetime.now(UTC)
-            write_record(
-                study_dir,
-                prepared,
-                evaluation,
-                window=window,
-                comparable_group=key,
-                started_at=started_at,
-                finished_at=finished_at,
-            )
-            seconds = (finished_at - started_at).total_seconds()
-            logger.info("%s recorded in %.1f s", window, seconds)
-        folder = study_dir.relative_to(get_project_root_dir())
+            if window in prepared.pairs:
+                seconds = _record(study_dir, prepared, window, key)
+                logger.info("%s recorded in %.1f s", window, seconds)
+        folder = STUDIES_FOLDER / study_dir.name
         message = (
             f"Study written to {study_dir}. Upload it: task sync-study STUDY={folder}"
         )
