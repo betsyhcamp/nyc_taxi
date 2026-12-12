@@ -1,6 +1,7 @@
 import re
 from collections.abc import Callable
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -13,6 +14,7 @@ from modeldev.study_config import (
     GridSamplerSettings,
     StudyConfig,
     _require_a_home,
+    load_study_config,
 )
 
 LoadVariant = Callable[[dict[str, Any]], StudyConfig]
@@ -38,12 +40,12 @@ def test_the_shared_study_config_loads_with_what_the_tests_rely_on(
     assert "week_sin" in config.model.features.exog_features
     assert "reference_metrics" not in config.model_fields_set
     assert config.objective.metric == "wape"
-    assert set(_grid()["grid"]) == set(config.search_space)
+    assert set(_grid()["grid"]) == set(config.search.space)
 
 
 _N_JOBS_SEARCHED = {
     "model.fixed_hyperparameters": {"freq": "W-SUN"},
-    "search_space.n_jobs": {"type": "int", "low": 1, "high": 4},
+    "search.space.n_jobs": {"type": "int", "low": 1, "high": 4},
 }
 
 _SCHEMA_FAULTS = [
@@ -63,12 +65,12 @@ _SCHEMA_FAULTS = [
     ),
     pytest.param(
         {"model.features.depth": 3},
-        "model.features and search_space",
+        "model.features and search.space",
         id="name_in_features_and_searched",
     ),
     pytest.param(
         {"model.fixed_hyperparameters.alpha": 0.1},
-        "model.fixed_hyperparameters and search_space",
+        "model.fixed_hyperparameters and search.space",
         id="name_in_fixed_and_searched",
     ),
     pytest.param(
@@ -89,21 +91,21 @@ _SCHEMA_FAULTS = [
         "benchmark.name and model.name",
         id="role_names_equal",
     ),
-    pytest.param(_N_JOBS_SEARCHED, "search_space.n_jobs", id="n_jobs_searched"),
+    pytest.param(_N_JOBS_SEARCHED, "search.space.n_jobs", id="n_jobs_searched"),
     pytest.param(
         {
             "model.fixed_hyperparameters": {"n_jobs": 1},
-            "search_space.freq": {"type": "int", "low": 1, "high": 4},
+            "search.space.freq": {"type": "int", "low": 1, "high": 4},
         },
-        "search_space.freq",
+        "search.space.freq",
         id="freq_searched",
     ),
     pytest.param(
         {
             "model.features": {"exog_features": ["fiscal_month", "week_sin"]},
-            "search_space.lags": {"type": "int", "low": 1, "high": 52},
+            "search.space.lags": {"type": "int", "low": 1, "high": 52},
         },
-        "search_space.lags",
+        "search.space.lags",
         id="lags_searched",
     ),
     pytest.param(
@@ -127,34 +129,34 @@ _SCHEMA_FAULTS = [
         id="feature_repeated",
     ),
     pytest.param(
-        {"search_space.alpha.high": 0.001},
-        "search_space.alpha",
+        {"search.space.alpha.high": 0.001},
+        "search.space.alpha",
         id="low_not_below_high",
     ),
     pytest.param(
-        {"search_space.alpha.low": 0.0}, "search_space.alpha", id="log_with_zero_low"
+        {"search.space.alpha.low": 0.0}, "search.space.alpha", id="log_with_zero_low"
     ),
     pytest.param(
-        {"search_space.depth.high": 8.5}, "search_space.depth", id="int_bound_a_float"
+        {"search.space.depth.high": 8.5}, "search.space.depth", id="int_bound_a_float"
     ),
     pytest.param(
-        {"search_space.alpha.high": float("inf")},
-        "search_space.alpha",
+        {"search.space.alpha.high": float("inf")},
+        "search.space.alpha",
         id="infinite_high",
     ),
     pytest.param(
-        {"search_space.alpha.log": False, "search_space.alpha.low": float("-inf")},
-        "search_space.alpha",
+        {"search.space.alpha.log": False, "search.space.alpha.low": float("-inf")},
+        "search.space.alpha",
         id="infinite_low",
     ),
     pytest.param(
-        {"search_space.depth.high": 1},
-        "search_space.depth",
+        {"search.space.depth.high": 1},
+        "search.space.depth",
         id="int_low_not_below_high",
     ),
     pytest.param(
-        {"search_space.depth.log": True, "search_space.depth.low": 0},
-        "search_space.depth",
+        {"search.space.depth.log": True, "search.space.depth.low": 0},
+        "search.space.depth",
         id="int_log_with_zero_low",
     ),
     pytest.param(
@@ -226,43 +228,57 @@ _SCHEMA_FAULTS = [
         id="reference_repeated",
     ),
     pytest.param(
-        {"sampler": _grid(gamma=[1.0])}, "sampler.grid", id="grid_key_outside_space"
+        {"search.sampler": _grid(gamma=[1.0])},
+        "search.sampler.grid",
+        id="grid_key_outside_space",
     ),
     pytest.param(
-        {"sampler": {**_grid(), "grid": {"alpha": [0.01]}}},
-        "sampler.grid",
+        {"search.sampler": {**_grid(), "grid": {"alpha": [0.01]}}},
+        "search.sampler.grid",
         id="grid_key_missing",
     ),
     pytest.param(
-        {"sampler": _grid(alpha=[0.01, 2.0])},
-        "sampler.grid.alpha",
+        {"search.sampler": _grid(alpha=[0.01, 2.0])},
+        "search.sampler.grid.alpha",
         id="grid_out_of_range",
     ),
     pytest.param(
-        {"sampler": _grid(depth=[2, 4.5])}, "sampler.grid.depth", id="grid_float_in_int"
+        {"search.sampler": _grid(depth=[2, 4.5])},
+        "search.sampler.grid.depth",
+        id="grid_float_in_int",
     ),
-    pytest.param({"sampler": _grid(depth=[])}, "sampler.grid.depth", id="grid_empty"),
     pytest.param(
-        {"sampler": _grid(depth=[2, 2])}, "sampler.grid.depth", id="grid_repeated"
+        {"search.sampler": _grid(depth=[])},
+        "search.sampler.grid.depth",
+        id="grid_empty",
     ),
-    pytest.param({"sampler.seed": -1}, "sampler.tpe.seed", id="negative_seed"),
-    pytest.param({"sampler.seed": 2**32}, "sampler.tpe.seed", id="seed_too_large"),
     pytest.param(
-        {"sampler": {"name": "random", "seed": -1}},
-        "sampler.random.seed",
+        {"search.sampler": _grid(depth=[2, 2])},
+        "search.sampler.grid.depth",
+        id="grid_repeated",
+    ),
+    pytest.param(
+        {"search.sampler.seed": -1}, "search.sampler.tpe.seed", id="negative_seed"
+    ),
+    pytest.param(
+        {"search.sampler.seed": 2**32}, "search.sampler.tpe.seed", id="seed_too_large"
+    ),
+    pytest.param(
+        {"search.sampler": {"name": "random", "seed": -1}},
+        "search.sampler.random.seed",
         id="negative_random_seed",
     ),
     pytest.param(
-        {"sampler": _grid() | {"seed": -1}},
-        "sampler.grid.seed",
+        {"search.sampler": _grid() | {"seed": -1}},
+        "search.sampler.grid.seed",
         id="negative_grid_seed",
     ),
     pytest.param(
-        {"sampler.n_startup_trials": -1},
-        "sampler.tpe.n_startup_trials",
+        {"search.sampler.n_startup_trials": -1},
+        "search.sampler.tpe.n_startup_trials",
         id="negative_startup_trials",
     ),
-    pytest.param({"n_trials": 0}, "n_trials", id="no_trials"),
+    pytest.param({"search.n_trials": 0}, "search.n_trials", id="no_trials"),
     pytest.param({"fold_artifacts": []}, "fold_artifacts", id="fold_artifacts_empty"),
     pytest.param(
         {"fold_artifacts": [date(2025, 1, 12), date(2025, 1, 5)]},
@@ -320,32 +336,74 @@ def test_the_objective_among_listed_reference_metrics_names_the_field(
         load_variant({"reference_metrics": ["wape", "wrmae_pooled"]})
 
 
-@pytest.mark.parametrize("dotted", ["unknown_key", "model.unknown_key"])
-def test_an_unknown_key_is_refused(load_variant: LoadVariant, dotted: str) -> None:
+def test_an_unknown_nested_key_is_refused(load_variant: LoadVariant) -> None:
     """A misspelled key would otherwise leave its field at the default."""
-    with pytest.raises(ValidationError, match=rf"{re.escape(dotted)}\n  Extra inputs"):
-        load_variant({dotted: 1})
+    with pytest.raises(ValidationError, match=r"model\.unknown_key\n  Extra inputs"):
+        load_variant({"model.unknown_key": 1})
+
+
+@pytest.mark.parametrize(
+    ("file", "dotted", "moved", "named"),
+    [
+        ("study", "objective", True, "study.yaml"),
+        ("protocol", "fold_artifacts", True, "group_protocol.yaml"),
+        ("study", "objective", False, "study.yaml"),
+        ("study", "inputs.panel", True, "study.yaml"),
+        ("study", "fold_artefacts", False, "study.yaml"),
+    ],
+    ids=[
+        "protocol_key_in_the_study_file",
+        "study_key_in_the_protocol",
+        "key_in_both_files",
+        "panel_in_the_study_file",
+        "misspelled_key",
+    ],
+)
+def test_a_key_outside_its_files_tuple_is_refused_naming_the_file(
+    study_file_yaml: str,
+    group_protocol_yaml: str,
+    load_study_text: Callable[..., StudyConfig],
+    file: str,
+    dotted: str,
+    moved: bool,
+    named: str,
+) -> None:
+    """The merge would silently override or ignore a key written in the wrong file."""
+    data = {
+        "study": yaml.safe_load(study_file_yaml),
+        "protocol": yaml.safe_load(group_protocol_yaml),
+    }
+    target, source = data[file], data["protocol" if file == "study" else "study"]
+    key = dotted
+    if dotted.startswith("inputs."):
+        target, source, key = target["inputs"], source["inputs"], dotted.split(".")[1]
+    target[key] = source.pop(key) if moved else source.get(key, "written here")
+
+    with pytest.raises(ValueError, match=rf"/{re.escape(named)} holds \['{dotted}'\]"):
+        load_study_text(yaml.safe_dump(data["study"]), yaml.safe_dump(data["protocol"]))
 
 
 def test_a_missing_benchmark_is_refused(
-    study_config_yaml: str, load_study_text: Callable[[str], StudyConfig]
+    study_file_yaml: str,
+    group_protocol_yaml: str,
+    load_study_text: Callable[..., StudyConfig],
 ) -> None:
-    """Every study is compared with a benchmark its file declares."""
-    data = yaml.safe_load(study_config_yaml)
+    """Every study is compared with a benchmark its group protocol declares."""
+    data = yaml.safe_load(group_protocol_yaml)
     del data["benchmark"]
 
     with pytest.raises(ValidationError, match=r"benchmark\n  Field required"):
-        load_study_text(yaml.safe_dump(data, sort_keys=False))
+        load_study_text(study_file_yaml, yaml.safe_dump(data, sort_keys=False))
 
 
 def test_a_repeated_key_is_refused(
-    study_config_yaml: str, load_study_text: Callable[[str], StudyConfig]
+    study_file_yaml: str, load_study_text: Callable[..., StudyConfig]
 ) -> None:
     """PyYAML keeps the last of a repeated key, so the study would run only that one."""
-    search = "search_space:\n"
-    assert study_config_yaml.count(search) == 1
-    repeated = study_config_yaml.replace(
-        search, search + "  alpha: {type: float, low: 0.5, high: 0.9}\n"
+    space = "  space:\n"
+    assert study_file_yaml.count(space) == 1
+    repeated = study_file_yaml.replace(
+        space, space + "    alpha: {type: float, low: 0.5, high: 0.9}\n"
     )
 
     with pytest.raises(ValueError, match="duplicate config key 'alpha'"):
@@ -353,13 +411,54 @@ def test_a_repeated_key_is_refused(
 
 
 def test_a_local_path_and_no_test_window_are_accepted(
-    load_variant: LoadVariant,
+    load_variant: LoadVariant, tmp_path: Path
 ) -> None:
     """An input may be a local path, and a study need not hold test months."""
     config = load_variant({"inputs.panel": "data/panel.parquet", "test_periods": None})
 
-    assert config.inputs.panel == "data/panel.parquet"
+    assert config.inputs.panel == str(tmp_path / "data" / "panel.parquet")
     assert config.test_periods is None
+
+
+def test_a_local_path_resolves_from_the_file_naming_it(
+    study_file_yaml: str,
+    group_protocol_yaml: str,
+    stand_in_homes: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One study file reads the same data from the command, a notebook or any folder."""
+    protocol = yaml.safe_load(group_protocol_yaml)
+    protocol["inputs"] = {
+        "panel": "../panel.parquet",
+        "calendar": "../calendar.parquet",
+    }
+    (tmp_path / "group").mkdir()
+    (tmp_path / "group" / "group_protocol.yaml").write_text(yaml.safe_dump(protocol))
+    study = yaml.safe_load(study_file_yaml)
+    study["group_protocol"] = "group/group_protocol.yaml"
+    study["inputs"]["additional_exog"] = "data/additional_exog.parquet"
+    (tmp_path / "study.yaml").write_text(yaml.safe_dump(study))
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path / "elsewhere")
+
+    config = load_study_config(Path("..") / "study.yaml")
+
+    assert config.group_protocol == str(tmp_path / "group" / "group_protocol.yaml")
+    assert config.inputs.panel == str(tmp_path / "panel.parquet")
+    assert config.inputs.calendar == str(tmp_path / "calendar.parquet")
+    assert config.inputs.additional_exog == str(
+        tmp_path / "data" / "additional_exog.parquet"
+    )
+
+
+def test_an_absolute_path_is_used_as_written(
+    load_variant: LoadVariant, tmp_path: Path
+) -> None:
+    """Only a relative path is rewritten; resolving would collapse this one's ``..``."""
+    written = str(tmp_path / "data" / ".." / "panel.parquet")
+
+    assert load_variant({"inputs.panel": written}).inputs.panel == written
 
 
 def test_any_column_an_input_may_carry_is_a_feature(load_variant: LoadVariant) -> None:
@@ -420,22 +519,22 @@ def test_an_integer_in_a_float_ranges_grid_is_accepted(
     load_variant: LoadVariant,
 ) -> None:
     """Strict validation takes an integer for a float bound, so a grid does too."""
-    config = load_variant({"sampler": _grid(alpha=[1, 0.5])})
+    config = load_variant({"search.sampler": _grid(alpha=[1, 0.5])})
 
-    assert isinstance(config.sampler, GridSamplerSettings)
-    assert config.sampler.grid["alpha"] == [1, 0.5]
+    assert isinstance(config.search.sampler, GridSamplerSettings)
+    assert config.search.sampler.grid["alpha"] == [1, 0.5]
 
 
 def test_flow_and_block_style_load_equal_configs(
-    study_config_yaml: str, load_study_text: Callable[[str], StudyConfig]
+    study_file_yaml: str, load_study_text: Callable[..., StudyConfig]
 ) -> None:
     """YAML style is presentation, so it must not change what a file means."""
     flow = yaml.safe_dump(
-        yaml.safe_load(study_config_yaml), default_flow_style=True, sort_keys=False
+        yaml.safe_load(study_file_yaml), default_flow_style=True, sort_keys=False
     )
 
-    assert flow.startswith("{inputs: {")
-    assert load_study_text(flow) == load_study_text(study_config_yaml)
+    assert flow.startswith("{group_protocol: group_protocol.yaml, inputs: {")
+    assert load_study_text(flow) == load_study_text(study_file_yaml)
 
 
 def test_a_yaml_list_loads_in_each_sequence_field(load_variant: LoadVariant) -> None:
@@ -467,14 +566,14 @@ def test_strict_loading_reaches_the_nested_train_class(
 @pytest.mark.parametrize(
     ("edits", "path", "spelling"),
     [
-        ({"search_space.alpha.low": "1e-8"}, "search_space.alpha.low", "1.0e-08"),
+        ({"search.space.alpha.low": "1e-8"}, "search.space.alpha.low", "1.0e-08"),
         (
             {"model.fixed_hyperparameters.tolerance": "1e-8"},
             "model.fixed_hyperparameters.tolerance",
             "1.0e-08",
         ),
         ({"model.features.lags": [1, "1e-8"]}, "model.features.lags[1]", "1.0e-08"),
-        ({"search_space.depth.high": "3e3"}, "search_space.depth.high", "3000"),
+        ({"search.space.depth.high": "3e3"}, "search.space.depth.high", "3000"),
         (
             {"model.fixed_hyperparameters.tolerance": "inf"},
             "model.fixed_hyperparameters.tolerance",
@@ -507,8 +606,9 @@ def test_text_yaml_reads_as_no_float_is_refused_with_yamls_rule(
             {"model.fixed_hyperparameters.n_jobs": "1"},
             "model.fixed_hyperparameters.n_jobs",
         ),
+        ({"inputs.panel": "123"}, "inputs.panel"),
     ],
-    ids=["start_month", "fixed"],
+    ids=["start_month", "fixed", "relative_path"],
 )
 def test_a_quoted_number_is_refused_with_drop_the_quotes(
     load_variant: LoadVariant, edits: dict[str, Any], path: str
@@ -550,7 +650,7 @@ _ZERO_SHOT = {
     "model.fit_callable": None,
     "model.features": {"exog_features": []},
     "model.fixed_hyperparameters": {"freq": "W-SUN", "revision": "main"},
-    "search_space": {"context_length": {"type": "int", "low": 16, "high": 128}},
+    "search.space": {"context_length": {"type": "int", "low": 16, "high": 128}},
 }
 
 
@@ -693,7 +793,7 @@ def test_a_zero_shot_callable_with_no_fit_and_no_n_jobs_is_accepted(
     """A strict fit-and-predict is its own endpoint, with nothing to fit or thread."""
     config = load_variant(_ZERO_SHOT)
 
-    assert set(config.search_space) == {"context_length"}
+    assert set(config.search.space) == {"context_length"}
 
 
 @pytest.mark.parametrize(
@@ -701,7 +801,7 @@ def test_a_zero_shot_callable_with_no_fit_and_no_n_jobs_is_accepted(
     [
         {"model.features.window": 4},
         {"model.fixed_hyperparameters.gamma": 1.0},
-        {"search_space.gamma": {"type": "float", "low": 0.1, "high": 1.0}},
+        {"search.space.gamma": {"type": "float", "low": 0.1, "high": 1.0}},
         {"benchmark.features.window": 4},
         {"benchmark.fixed_hyperparameters.gamma": 1.0},
     ],
@@ -752,10 +852,11 @@ def test_a_thread_count_defaulting_above_1_is_refused_unless_fixed_at_1(
     assert config.model.fixed_hyperparameters["n_jobs"] == 1
 
 
-def test_a_fixed_thread_count_above_1_is_refused(load_variant: LoadVariant) -> None:
-    """The fixed value wins over the signature's default, so it is checked too."""
-    with pytest.raises(ValueError, match="model.fixed_hyperparameters.n_jobs to 1"):
-        load_variant({"model.fixed_hyperparameters.n_jobs": 2})
+def test_a_written_thread_count_above_1_loads(load_variant: LoadVariant) -> None:
+    """A written value is in the file, hashed and recorded, so nothing is silent."""
+    config = load_variant({"model.fixed_hyperparameters.n_jobs": 4})
+
+    assert config.model.fixed_hyperparameters["n_jobs"] == 4
 
 
 @pytest.mark.parametrize("field", _CALLABLE_FIELDS)
@@ -815,23 +916,12 @@ def test_a_benchmarks_strict_wrapper_of_a_declared_fit_must_take_its_names(
         )
 
 
-def test_a_thread_count_among_the_feature_arguments_is_checked(
+def test_a_thread_count_among_the_feature_arguments_loads_as_written(
     load_variant: LoadVariant,
 ) -> None:
-    """The fit receives n_jobs from either place, so either must hold 1."""
-    with pytest.raises(ValueError, match="would run n_jobs=2"):
-        load_variant(
-            {
-                "model.features.n_jobs": 2,
-                "model.fixed_hyperparameters": {"freq": "W-SUN"},
-            }
-        )
+    """The fit receives n_jobs from either place, and either counts as written."""
+    config = load_variant(
+        {"model.features.n_jobs": 2, "model.fixed_hyperparameters": {"freq": "W-SUN"}}
+    )
 
-
-@pytest.mark.parametrize("n_jobs", [True, 1.0], ids=["boolean", "float"])
-def test_a_thread_count_equal_to_1_but_not_the_integer_is_refused(
-    load_variant: LoadVariant, n_jobs: Any
-) -> None:
-    """True and 1.0 compare equal to 1, though a library may not read them as 1."""
-    with pytest.raises(ValueError, match="model.fixed_hyperparameters.n_jobs to 1"):
-        load_variant({"model.fixed_hyperparameters.n_jobs": n_jobs})
+    assert config.model.features.arguments["n_jobs"] == 2

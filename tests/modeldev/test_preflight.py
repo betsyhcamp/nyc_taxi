@@ -89,8 +89,8 @@ def test_a_wrapper_withholding_hyperparameters_equal_to_the_fits_defaults_is_ref
     """Each trial would run the fit's defaults, whatever it sampled."""
     edits = _with_wrapper("withholding_fit_predict") | {
         "model.features.lags": None,
-        "search_space.alpha.low": 0.1,
-        "search_space.depth.low": 3,
+        "search.space.alpha.low": 0.1,
+        "search.space.depth.low": 3,
     }
 
     with pytest.raises(
@@ -247,7 +247,7 @@ def test_the_preflight_fits_validations_earliest_origin_at_each_searched_low(
         }
     )
 
-    space = prepared.config.search_space
+    space = prepared.config.search.space
     earliest = min(pd.Timestamp(p["origin"]) for p in prepared.pairs["validation"])
     assert stand_in_models.RECEIVED == [
         {"alpha": space["alpha"].low, "depth": space["depth"].low, "last_ds": earliest}

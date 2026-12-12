@@ -169,7 +169,9 @@ def run_preflight(prepared: PreparedStudy) -> None:
             no model or writes nothing.
     """
     model = prepared.config.model
-    sampled = {name: space.low for name, space in prepared.config.search_space.items()}
+    search = prepared.config.search
+    space = search.space if search is not None else {}
+    sampled = {name: bounds.low for name, bounds in space.items()}
     origin = min(_origins(prepared.pairs["validation"]))
 
     def _run() -> BacktestOutputs:

@@ -1,4 +1,5 @@
-"""The study config file: its schema, strict loader, and checks on the code it names."""
+"""A study file and its group protocol: their schema, strict loader, and checks on the
+code they name."""
 
 import inspect
 import itertools
@@ -25,6 +26,9 @@ from modeldev._train import (
     PANEL_REQUIRED_COLUMNS,
     TRAIN_MODELS_HOME,
     EvaluationPeriods,
+    StorageSettings,
+    Tiering,
+    Weighting,
     _load_config_file,
 )
 
@@ -47,12 +51,9 @@ _KEYWORD_KINDS = (
     inspect.Parameter.POSITIONAL_OR_KEYWORD,
     inspect.Parameter.KEYWORD_ONLY,
 )
-# Names refused from search_space, each with its reason.
+# Names refused from search.space, each with its reason.
 _UNSEARCHABLE = {
-    "n_jobs": (
-        "fix it at 1 in model.fixed_hyperparameters, since more threads make a fit "
-        "irreproducible"
-    ),
+    "n_jobs": "set it in model.fixed_hyperparameters",
     "freq": (
         "it is a frequency alias, which a numeric range cannot produce; set it in "
         "model.fixed_hyperparameters"
@@ -279,8 +280,90 @@ class GridSamplerSettings(BaseModel):
     grid: dict[str, list[float | int]]
 
 
+class StudySearch(BaseModel):
+    """What a search samples, how, and for how many trials."""
+
+    model_config = _SCHEMA
+
+    space: dict[str, Annotated[FloatRange | IntRange, Field(discriminator="type")]]
+    sampler: Annotated[
+        TpeSamplerSettings | RandomSamplerSettings | GridSamplerSettings,
+        Field(discriminator="name"),
+    ]
+    pruner: Literal["wilcoxon", "median", "none"] = "wilcoxon"
+    n_trials: int = Field(default=100, gt=0)
+
+    @model_validator(mode="after")
+    def _unsearchable_names_are_not_searched(self) -> "StudySearch":
+        for name, reason in _UNSEARCHABLE.items():
+            if name in self.space:
+                raise ValueError(f"search.space.{name} is searched; {reason}.")
+        return self
+
+    @model_validator(mode="after")
+    def _grid_matches_the_search_space(self) -> "StudySearch":
+        """Optuna only warns on an out-of-range grid value, and runs it."""
+        if not isinstance(self.sampler, GridSamplerSettings):
+            return self
+        grid = self.sampler.grid
+        if set(grid) != set(self.space):
+            raise ValueError(
+                f"search.sampler.grid names {sorted(grid)} and search.space names "
+                f"{sorted(self.space)}; they must match."
+            )
+        for name, values in grid.items():
+            space = self.space[name]
+            if not values:
+                raise ValueError(f"search.sampler.grid.{name} is empty.")
+            if len(set(values)) != len(values):
+                raise ValueError(
+                    f"search.sampler.grid.{name} {values} repeats a value."
+                )
+            if isinstance(space, IntRange) and any(
+                isinstance(value, float) for value in values
+            ):
+                raise ValueError(
+                    f"search.sampler.grid.{name} {values} holds a float, and "
+                    f"search.space.{name} is an int range."
+                )
+            outside = [
+                value for value in values if not space.low <= value <= space.high
+            ]
+            if outside:
+                raise ValueError(
+                    f"search.sampler.grid.{name} holds {outside}, outside "
+                    f"search.space.{name}'s [{space.low}, {space.high}]."
+                )
+        return self
+
+
 BLOCKS: tuple[str, ...] = ("model", "benchmark")
 """The study config's model blocks; every loop over them reads this tuple."""
+
+# Which file may write each key; inputs' entries are named by dotted path.
+GROUP_PROTOCOL_KEYS: tuple[str, ...] = (
+    "inputs.panel",
+    "inputs.calendar",
+    "data",
+    "tiering",
+    "weighting",
+    "cross_validation",
+    "evaluation",
+    "aggregation",
+    "validation_periods",
+    "test_periods",
+    "objective",
+    "reference_metrics",
+    "benchmark",
+    "storage",
+)
+STUDY_FILE_KEYS: tuple[str, ...] = (
+    "group_protocol",
+    "inputs.additional_exog",
+    "model",
+    "search",
+    "fold_artifacts",
+)
 
 
 def _hyperparameter_places(
@@ -293,35 +376,37 @@ def _hyperparameter_places(
         f"{block}.features": settings.features.arguments,
         f"{block}.fixed_hyperparameters": settings.fixed_hyperparameters,
     }
-    if block == "model":
-        places["search_space"] = config.search_space
+    if block == "model" and config.search is not None:
+        places["search.space"] = config.search.space
     return places
 
 
 class StudyConfig(BaseModel):
-    """One study config file: everything that defines a study."""
+    """A study file merged with the group protocol it names: everything that defines a
+    study."""
 
     model_config = _SCHEMA
 
+    group_protocol: str
     inputs: StudyInputs
+    # Train's blocks; the backtest's are validated when composed.
+    data: dict[str, Any]
+    tiering: Tiering
+    weighting: Weighting
+    cross_validation: dict[str, Any]
+    evaluation: dict[str, Any]
+    aggregation: dict[str, Any]
     model: StudyModel
     benchmark: StudyModel
-    search_space: dict[
-        str, Annotated[FloatRange | IntRange, Field(discriminator="type")]
-    ]
+    search: StudySearch | None = None
     validation_periods: EvaluationPeriods
     test_periods: EvaluationPeriods | None = None
     objective: Objective
     reference_metrics: list[str] = ["wrmae_pooled", "signed_bias_pooled"]
-    sampler: Annotated[
-        TpeSamplerSettings | RandomSamplerSettings | GridSamplerSettings,
-        Field(discriminator="name"),
-    ]
-    pruner: Literal["wilcoxon", "median", "none"] = "wilcoxon"
-    n_trials: int = Field(default=100, gt=0)
     fold_artifacts: Literal["none", "last", "last_per_month", "all"] | list[date] = (
         "last_per_month"
     )
+    storage: StorageSettings
 
     @field_validator("reference_metrics")
     @classmethod
@@ -382,13 +467,6 @@ class StudyConfig(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _unsearchable_names_are_not_searched(self) -> "StudyConfig":
-        for name, reason in _UNSEARCHABLE.items():
-            if name in self.search_space:
-                raise ValueError(f"search_space.{name} is searched; {reason}.")
-        return self
-
-    @model_validator(mode="after")
     def _windows_are_ordered_and_aligned(self) -> "StudyConfig":
         """Derived months are known only once the panel is read, so the order is
         checked here only when both windows list theirs."""
@@ -437,40 +515,6 @@ class StudyConfig(BaseModel):
             f"objective.metric {metric!r} is among the default reference_metrics "
             f"{self.reference_metrics}; list reference_metrics without it."
         )
-
-    @model_validator(mode="after")
-    def _grid_matches_the_search_space(self) -> "StudyConfig":
-        """Optuna only warns on an out-of-range grid value, and runs it."""
-        if not isinstance(self.sampler, GridSamplerSettings):
-            return self
-        grid = self.sampler.grid
-        if set(grid) != set(self.search_space):
-            raise ValueError(
-                f"sampler.grid names {sorted(grid)} and search_space names "
-                f"{sorted(self.search_space)}; they must match."
-            )
-        for name, values in grid.items():
-            space = self.search_space[name]
-            if not values:
-                raise ValueError(f"sampler.grid.{name} is empty.")
-            if len(set(values)) != len(values):
-                raise ValueError(f"sampler.grid.{name} {values} repeats a value.")
-            if isinstance(space, IntRange) and any(
-                isinstance(value, float) for value in values
-            ):
-                raise ValueError(
-                    f"sampler.grid.{name} {values} holds a float, and "
-                    f"search_space.{name} is an int range."
-                )
-            outside = [
-                value for value in values if not space.low <= value <= space.high
-            ]
-            if outside:
-                raise ValueError(
-                    f"sampler.grid.{name} holds {outside}, outside "
-                    f"search_space.{name}'s [{space.low}, {space.high}]."
-                )
-        return self
 
 
 def _is_numeric_text(value: Any) -> bool:
@@ -583,8 +627,8 @@ def _check_the_hyperparameters_reach(
 def _check_the_endpoint(
     config: StudyConfig, block: str, field: str, dotted_path: str, endpoint: Any
 ) -> None:
-    """The endpoint must be strict and take the hyperparameters, and a thread count
-    must resolve to the integer 1."""
+    """The endpoint must be strict and take the hyperparameters, and an unwritten
+    thread count must default to 1."""
     parameters = inspect.signature(endpoint).parameters
     if _takes_var_keyword(parameters):
         raise ValueError(
@@ -592,17 +636,15 @@ def _check_the_endpoint(
             "hyperparameter: declare the fit callable, or make the callable strict."
         )
     _check_the_hyperparameters_reach(config, block, field, dotted_path, parameters)
-    if "n_jobs" in parameters:
-        # _each_name_in_one_place keeps the two disjoint, so neither overrides.
-        settings: StudyModel = getattr(config, block)
-        given = {**settings.features.arguments, **settings.fixed_hyperparameters}
-        n_jobs = given.get("n_jobs", parameters["n_jobs"].default)
-        # type(...) is int: True and 1.0 both equal 1.
-        if not (type(n_jobs) is int and n_jobs == 1):
+    settings: StudyModel = getattr(config, block)
+    written = {*settings.features.arguments, *settings.fixed_hyperparameters}
+    # A written value is hashed and recorded; only the signature's default is silent.
+    if "n_jobs" in parameters and "n_jobs" not in written:
+        default = parameters["n_jobs"].default
+        if default != 1:
             raise ValueError(
-                f"{field} {dotted_path!r} would run n_jobs={n_jobs!r}; set "
-                f"{block}.fixed_hyperparameters.n_jobs to 1, since more threads make "
-                "a fit irreproducible."
+                f"{field} {dotted_path!r} would run n_jobs={default!r} by default; set "
+                f"{block}.fixed_hyperparameters.n_jobs so the study records it."
             )
 
 
@@ -646,25 +688,66 @@ def _check_callables(config: StudyConfig) -> None:
             )
 
 
+def _anchored(location: Any, folder: Path) -> Any:
+    """A relative local path resolved against ``folder``; anything else as written."""
+    if (
+        not isinstance(location, str)
+        or _URL_SCHEME.match(location)
+        or Path(location).is_absolute()
+    ):
+        return location
+    return str((folder / location).resolve())
+
+
+def _require_its_own_keys(
+    path: Path, data: dict[str, Any], allowed: tuple[str, ...]
+) -> None:
+    """Refuse a key the file's tuple lacks, whether the other file's or neither's."""
+    written = [key for key in data if key != "inputs"]
+    written += [f"inputs.{name}" for name in data.get("inputs", {})]
+    misplaced = [key for key in written if key not in allowed]
+    if misplaced:
+        raise ValueError(
+            f"{path} holds {misplaced}; this file may hold only {list(allowed)}."
+        )
+
+
 def load_study_config(path: Path) -> StudyConfig:
-    """Load and validate a study config file, strictly, and check the code it names.
+    """Load a study file and the group protocol it names, merge and validate them
+    strictly, and check the code they name.
+
+    A relative local path resolves from the folder of the file naming it.
 
     Args:
-        path: The study config file.
+        path: The study file.
 
     Raises:
-        ValueError: If the file repeats a key, is empty or is not a mapping; if a
-            value is text that parses as a number; or if a callable is outside
+        KeyError: If the study file names no ``group_protocol``.
+        ValueError: If a file repeats a key, is empty or is not a mapping; if a file
+            holds a key that belongs in the other file or in neither; if a value is
+            text that parses as a number; or if a callable is outside
             ``CALLABLE_HOMES``, does not resolve, or does not take the study's
             hyperparameters.
-        ValidationError: If the file does not satisfy ``StudyConfig``.
+        ValidationError: If the merged files do not satisfy ``StudyConfig``.
 
     Returns:
         StudyConfig: The validated study.
     """
     # Train's loader: yaml.safe_load keeps the last of a repeated key, silently.
-    data = _load_config_file(path)
-    _refuse_numeric_text(data, "")
+    study = _load_config_file(path)
+    _refuse_numeric_text(study, "")
+    study["group_protocol"] = _anchored(study["group_protocol"], path.parent)
+    protocol_path = Path(study["group_protocol"])
+    protocol = _load_config_file(protocol_path)
+    _refuse_numeric_text(protocol, "")
+    _require_its_own_keys(path, study, STUDY_FILE_KEYS)
+    _require_its_own_keys(protocol_path, protocol, GROUP_PROTOCOL_KEYS)
+    inputs = {
+        name: _anchored(location, file.parent)
+        for data, file in ((protocol, protocol_path), (study, path))
+        for name, location in data.get("inputs", {}).items()
+    }
+    data = {**protocol, **study, "inputs": inputs}
     config = StudyConfig.model_validate(data, strict=True)
     _check_callables(config)
     return config

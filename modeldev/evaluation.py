@@ -303,10 +303,10 @@ def prepare_study(
     first fit: its windows, origins and fold selections. Then preflight the model,
     and backtest the benchmark on each window.
 
-    Train's settings come from ``resolved`` alone, so what runs is what was hashed.
+    ``resolved`` must be this config's, so what runs is what was hashed.
 
     Args:
-        config: The validated study config file.
+        config: The validated study.
         resolved: ``resolve_study`` of ``config``.
         panel: The weekly panel, ``unique_id``, ``ds`` and ``y`` at least.
         calendar: The fiscal calendar, holding the five columns the code reads
@@ -318,8 +318,8 @@ def prepare_study(
             column of no input or of both; on a missing input column; if a window's
             months cannot be derived or its origins built; if validation does not end
             before test begins; if the panel starts after validation's earliest
-            origin; if Train's layers hold a key the backtest config
-            would discard; if ``fold_artifacts`` names a date that is no origin;
+            origin; if the protocol's backtest blocks hold a key the backtest
+            config would discard; if ``fold_artifacts`` names a date that is no origin;
             if the model fails its preflight (``run_preflight``); or if the
             benchmark's backtest fails, or a declared benchmark fit receives other
             settings (``backtest_the_benchmark_on_validation``).
@@ -362,10 +362,14 @@ def prepare_study(
         )
     _require_history_at_the_first_origin(panel, pairs)
 
-    layers = content["train_layers"]
+    backtest_layer = {
+        "cross_validation": config.cross_validation,
+        "evaluation": config.evaluation,
+        "aggregation": config.aggregation,
+    }
     parts = _config_parts(
-        layers["data"],
-        layers["backtest"],
+        config.data,
+        backtest_layer,
         config.model.fit_predict_callable,
         _hyperparameters(config.model, {}),
         list(pairs["validation"]),
@@ -386,10 +390,10 @@ def prepare_study(
 
     prepared = PreparedStudy(
         config=config,
-        data_layer=layers["data"],
-        backtest_layer=layers["backtest"],
-        tiering=Tiering.model_validate(layers["tiering"]),
-        weighting=Weighting.model_validate(layers["weighting"]),
+        data_layer=config.data,
+        backtest_layer=backtest_layer,
+        tiering=config.tiering,
+        weighting=config.weighting,
         horizon_weights=content["objective"]["horizon_weights"],
         panel=panel,
         calendar=calendar,
@@ -448,6 +452,25 @@ def _narrowed_pairs(
     return [pair for pair in pairs if pd.Timestamp(pair["origin"]) in origins]
 
 
+def _composed_config(
+    prepared: PreparedStudy,
+    block: Block,
+    sampled: dict[str, Any],
+    pairs: list[dict[str, Any]],
+) -> Any:
+    """The backtest config a block runs with on ``pairs``; a record saves the same."""
+    settings: StudyModel = getattr(prepared.config, block)
+    return merge_configs(
+        *_config_parts(
+            prepared.data_layer,
+            prepared.backtest_layer,
+            settings.fit_predict_callable,
+            _hyperparameters(settings, sampled),
+            pairs,
+        )
+    )
+
+
 def _backtest(
     prepared: PreparedStudy,
     *,
@@ -460,15 +483,7 @@ def _backtest(
     """One block's backtest over a window's origins, refusing malformed forecasts."""
     settings: StudyModel = getattr(prepared.config, block)
     pairs = _narrowed_pairs(prepared.pairs[window], window, origins)
-    cfg = merge_configs(
-        *_config_parts(
-            prepared.data_layer,
-            prepared.backtest_layer,
-            settings.fit_predict_callable,
-            _hyperparameters(settings, sampled),
-            pairs,
-        )
-    )
+    cfg = _composed_config(prepared, block, sampled, pairs)
     _check_cross_field(cfg)
     try:
         return compute_backtest_outputs(
@@ -491,7 +506,6 @@ def _backtest(
 
 def _require_a_call(
     prepared: PreparedStudy,
-    sampled: dict[str, Any],
     window: str,
     origins: frozenset[pd.Timestamp] | None,
     purpose: str,
@@ -510,12 +524,6 @@ def _require_a_call(
         )
     if purpose == "record" and origins is not None:
         raise ValueError("A record call covers its whole window; pass origins=None.")
-    searched = prepared.config.search_space
-    if set(sampled) != set(searched):
-        raise ValueError(
-            f"sampled names {sorted(sampled)}; it must name exactly the search "
-            f"space's parameters, {sorted(searched)}."
-        )
 
 
 def _objective(
@@ -589,7 +597,8 @@ def evaluate_configuration(
 
     Args:
         prepared: ``prepare_study``'s result.
-        sampled: A value for each search space parameter, and nothing else.
+        sampled: A value for each searched parameter, ``{}`` for a study with no
+            search block; nothing checks it.
         window: ``"validation"``, or ``"test"`` for a record call when the study
             has a test window.
         origins: For a trial, a subset of the window's origins as ``pd.Timestamp``;
@@ -598,15 +607,14 @@ def evaluate_configuration(
 
     Raises:
         ValueError: On an unknown window or purpose; on a trial on the test
-            window; on ``origins`` with a record call; if ``sampled`` names other
-            than the search space's parameters; on an empty subset or an origin
-            outside the window; if the backtest fails, a malformed forecast
+            window; on ``origins`` with a record call; on an empty subset or an
+            origin outside the window; if the backtest fails, a malformed forecast
             included; or if a weighted horizon has no row or a non-finite value.
 
     Returns:
         Evaluation: The backtest, its scores, the objective and the per-origin rows.
     """
-    _require_a_call(prepared, sampled, window, origins, purpose)
+    _require_a_call(prepared, window, origins, purpose)
     config = prepared.config
     record = purpose == "record"
     backtest = _backtest(
