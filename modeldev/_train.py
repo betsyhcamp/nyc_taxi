@@ -27,6 +27,8 @@ from fcstnyctaxi.lib.period_utils import (
     generate_origins_for_periods,
     last_complete_actual_month,
 )
+from fcstnyctaxi.lib.run_identity import mint_run_id
+from fcstnyctaxi.lib.utils import get_project_root_dir, require_git_hash
 from fcstnyctaxi.schemas.config.train import (
     EvaluationPeriods,
     Tiering,
@@ -60,8 +62,11 @@ __all__ = [
     "compute_evaluate_outputs",
     "derive_start_months",
     "enumerate_origins",
+    "get_project_root_dir",
     "generate_origins_for_periods",
     "last_complete_actual_month",
     "merge_configs",
+    "mint_run_id",
+    "require_git_hash",
     "trim_to_allowlist",
 ]

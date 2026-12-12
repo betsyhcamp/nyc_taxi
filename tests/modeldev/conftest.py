@@ -1,4 +1,6 @@
 import copy
+import shutil
+import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,6 +11,7 @@ import pandas as pd
 import pytest
 import yaml
 
+from fcstnyctaxi.lib.utils import get_project_root_dir
 from modeldev import study_config
 from modeldev.evaluation import PreparedStudy, prepare_study
 from modeldev.resolved_study import resolve_study
@@ -201,6 +204,14 @@ def _owning_file(dotted: str) -> str:
     return "study"
 
 
+def _routed(edits: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Dotted edits split by the file that holds each."""
+    routed: dict[str, dict[str, Any]] = {"study": {}, "protocol": {}}
+    for dotted, value in edits.items():
+        routed[_owning_file(dotted)][dotted] = value
+    return routed
+
+
 @pytest.fixture
 def load_variant(
     group_protocol_yaml: str,
@@ -211,9 +222,7 @@ def load_variant(
     holds it."""
 
     def _load(edits: dict[str, Any]) -> StudyConfig:
-        routed: dict[str, dict[str, Any]] = {"study": {}, "protocol": {}}
-        for dotted, value in edits.items():
-            routed[_owning_file(dotted)][dotted] = value
+        routed = _routed(edits)
         return load_study_text(
             _edited(study_file_yaml, routed["study"]),
             _edited(group_protocol_yaml, routed["protocol"]),
@@ -327,3 +336,49 @@ def prepare_variant(
         return prepare_study(config, resolve_study(config), **inputs)
 
     return _prepare
+
+
+@pytest.fixture
+def local_study(
+    tmp_path: Path, study_data: StudyData, stand_in_homes: None
+) -> Callable[[dict[str, Any]], Path]:
+    """The shared study written beside its data as Parquet, edited as ``load_variant``
+    edits. An uncompressed panel makes a re-dump's hash differ from the file's."""
+    study_data.panel.to_parquet(tmp_path / "panel.parquet", compression=None)
+    study_data.calendar.to_parquet(tmp_path / "calendar.parquet")
+    study_data.additional_exog.to_parquet(tmp_path / "additional_exog.parquet")
+    local = {
+        f"inputs.{name}": f"{name}.parquet"
+        for name in ("panel", "calendar", "additional_exog")
+    }
+
+    def _write(edits: dict[str, Any]) -> Path:
+        routed = _routed(local | edits)
+        protocol = _edited(_GROUP_PROTOCOL_YAML, routed["protocol"])
+        (tmp_path / "group_protocol.yaml").write_text(protocol)
+        path = tmp_path / "study.yaml"
+        path.write_text(_edited(_STUDY_FILE_YAML, routed["study"]))
+        return path
+
+    return _write
+
+
+@pytest.fixture
+def study_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A git repo with one commit and copies of the repo's dependency files, set as the
+    project root. The copies are untracked, so they never make the tree dirty."""
+    repo_root = get_project_root_dir()
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "tracked.txt").write_text("original\n")
+    for command in (
+        ["git", "init", "-q"],
+        ["git", "add", "tracked.txt"],
+        # Identity per command, so the suite needs no global git config.
+        ["git", "-c", "user.email=t@e.co", "-c", "user.name=T", "commit", "-qm", "i"],
+    ):
+        subprocess.run(command, cwd=root, check=True)
+    for name in ("pyproject.toml", "uv.lock", ".python-version"):
+        shutil.copyfile(repo_root / name, root / name)
+    monkeypatch.setenv("PROJECT_ROOT", str(root))
+    return root
