@@ -12,6 +12,7 @@ model:
     exog_features: [fiscal_week_of_month, fiscal_month, weeks_in_month, count_workdays]
     lags: [1, 52]
     rolling_mean_window: 4
+  # for reproducibility set n_jobs=1 for LightGBM; for other models, determine allowed n_jobs in model library docs
   fixed_hyperparameters:
     {freq: W-SUN, n_jobs: 1, max_depth: 6, learning_rate: 0.05, min_child_weight: 1, n_estimators: 1000}
 

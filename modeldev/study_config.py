@@ -52,10 +52,7 @@ _KEYWORD_KINDS = (
 )
 # Names refused from search.space, each with its reason.
 _UNSEARCHABLE = {
-    "n_jobs": (
-        "fix it at 1 in model.fixed_hyperparameters, since more threads make a fit "
-        "irreproducible"
-    ),
+    "n_jobs": "set it in model.fixed_hyperparameters",
     "freq": (
         "it is a frequency alias, which a numeric range cannot produce; set it in "
         "model.fixed_hyperparameters"
@@ -635,8 +632,8 @@ def _check_the_hyperparameters_reach(
 def _check_the_endpoint(
     config: StudyConfig, block: str, field: str, dotted_path: str, endpoint: Any
 ) -> None:
-    """The endpoint must be strict and take the hyperparameters, and a thread count
-    must resolve to the integer 1."""
+    """The endpoint must be strict and take the hyperparameters, and an unwritten
+    thread count must default to the integer 1."""
     parameters = inspect.signature(endpoint).parameters
     if _takes_var_keyword(parameters):
         raise ValueError(
@@ -644,17 +641,16 @@ def _check_the_endpoint(
             "hyperparameter: declare the fit callable, or make the callable strict."
         )
     _check_the_hyperparameters_reach(config, block, field, dotted_path, parameters)
-    if "n_jobs" in parameters:
-        # _each_name_in_one_place keeps the two disjoint, so neither overrides.
-        settings: StudyModel = getattr(config, block)
-        given = {**settings.features.arguments, **settings.fixed_hyperparameters}
-        n_jobs = given.get("n_jobs", parameters["n_jobs"].default)
+    settings: StudyModel = getattr(config, block)
+    written = {*settings.features.arguments, *settings.fixed_hyperparameters}
+    # A written value is hashed and recorded; only the signature's default is silent.
+    if "n_jobs" in parameters and "n_jobs" not in written:
+        default = parameters["n_jobs"].default
         # type(...) is int: True and 1.0 both equal 1.
-        if not (type(n_jobs) is int and n_jobs == 1):
+        if not (type(default) is int and default == 1):
             raise ValueError(
-                f"{field} {dotted_path!r} would run n_jobs={n_jobs!r}; set "
-                f"{block}.fixed_hyperparameters.n_jobs to 1, since more threads make "
-                "a fit irreproducible."
+                f"{field} {dotted_path!r} would run n_jobs={default!r} by default; set "
+                f"{block}.fixed_hyperparameters.n_jobs so the study records it."
             )
 
 

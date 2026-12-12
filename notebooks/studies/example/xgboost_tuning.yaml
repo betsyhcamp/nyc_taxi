@@ -13,6 +13,7 @@ model:
     exog_features: [fiscal_week_of_month, fiscal_month, weeks_in_month, count_workdays]
     lags: [1, 52]
     rolling_mean_window: 4 # searchable; held fixed here by choice
+  # for reproducibility set n_jobs=1 for LightGBM; for other models, determine allowed n_jobs in model library docs
   fixed_hyperparameters: {freq: W-SUN, n_jobs: 1}
 
 # mlforecast's xgboost_space, adapted: its learning_rate floor of 0.001 cannot converge

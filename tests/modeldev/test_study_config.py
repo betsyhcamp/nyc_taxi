@@ -860,10 +860,24 @@ def test_a_thread_count_defaulting_above_1_is_refused_unless_fixed_at_1(
     assert config.model.fixed_hyperparameters["n_jobs"] == 1
 
 
-def test_a_fixed_thread_count_above_1_is_refused(load_variant: LoadVariant) -> None:
-    """The fixed value wins over the signature's default, so it is checked too."""
-    with pytest.raises(ValueError, match="model.fixed_hyperparameters.n_jobs to 1"):
-        load_variant({"model.fixed_hyperparameters.n_jobs": 2})
+def test_a_thread_count_defaulting_to_the_float_1_is_refused(
+    load_variant: LoadVariant,
+) -> None:
+    """1.0 equals 1, yet a library may not read it as one thread, and no file says."""
+    with pytest.raises(ValueError, match=r"would run n_jobs=1\.0 by default"):
+        load_variant(
+            {
+                "model.fit_callable": "stand_in_models.float_threaded_fit",
+                "model.fixed_hyperparameters": {"freq": "W-SUN"},
+            }
+        )
+
+
+def test_a_written_thread_count_above_1_loads(load_variant: LoadVariant) -> None:
+    """A written value is in the file, hashed and recorded, so nothing is silent."""
+    config = load_variant({"model.fixed_hyperparameters.n_jobs": 4})
+
+    assert config.model.fixed_hyperparameters["n_jobs"] == 4
 
 
 @pytest.mark.parametrize("field", _CALLABLE_FIELDS)
@@ -923,23 +937,12 @@ def test_a_benchmarks_strict_wrapper_of_a_declared_fit_must_take_its_names(
         )
 
 
-def test_a_thread_count_among_the_feature_arguments_is_checked(
+def test_a_thread_count_among_the_feature_arguments_loads_as_written(
     load_variant: LoadVariant,
 ) -> None:
-    """The fit receives n_jobs from either place, so either must hold 1."""
-    with pytest.raises(ValueError, match="would run n_jobs=2"):
-        load_variant(
-            {
-                "model.features.n_jobs": 2,
-                "model.fixed_hyperparameters": {"freq": "W-SUN"},
-            }
-        )
+    """The fit receives n_jobs from either place, and either counts as written."""
+    config = load_variant(
+        {"model.features.n_jobs": 2, "model.fixed_hyperparameters": {"freq": "W-SUN"}}
+    )
 
-
-@pytest.mark.parametrize("n_jobs", [True, 1.0], ids=["boolean", "float"])
-def test_a_thread_count_equal_to_1_but_not_the_integer_is_refused(
-    load_variant: LoadVariant, n_jobs: Any
-) -> None:
-    """True and 1.0 compare equal to 1, though a library may not read them as 1."""
-    with pytest.raises(ValueError, match="model.fixed_hyperparameters.n_jobs to 1"):
-        load_variant({"model.fixed_hyperparameters.n_jobs": n_jobs})
+    assert config.model.features.arguments["n_jobs"] == 2
