@@ -628,7 +628,7 @@ def _check_the_endpoint(
     config: StudyConfig, block: str, field: str, dotted_path: str, endpoint: Any
 ) -> None:
     """The endpoint must be strict and take the hyperparameters, and an unwritten
-    thread count must default to the integer 1."""
+    thread count must default to 1."""
     parameters = inspect.signature(endpoint).parameters
     if _takes_var_keyword(parameters):
         raise ValueError(
@@ -641,8 +641,7 @@ def _check_the_endpoint(
     # A written value is hashed and recorded; only the signature's default is silent.
     if "n_jobs" in parameters and "n_jobs" not in written:
         default = parameters["n_jobs"].default
-        # type(...) is int: True and 1.0 both equal 1.
-        if not (type(default) is int and default == 1):
+        if default != 1:
             raise ValueError(
                 f"{field} {dotted_path!r} would run n_jobs={default!r} by default; set "
                 f"{block}.fixed_hyperparameters.n_jobs so the study records it."

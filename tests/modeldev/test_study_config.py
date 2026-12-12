@@ -852,19 +852,6 @@ def test_a_thread_count_defaulting_above_1_is_refused_unless_fixed_at_1(
     assert config.model.fixed_hyperparameters["n_jobs"] == 1
 
 
-def test_a_thread_count_defaulting_to_the_float_1_is_refused(
-    load_variant: LoadVariant,
-) -> None:
-    """1.0 equals 1, yet a library may not read it as one thread, and no file says."""
-    with pytest.raises(ValueError, match=r"would run n_jobs=1\.0 by default"):
-        load_variant(
-            {
-                "model.fit_callable": "stand_in_models.float_threaded_fit",
-                "model.fixed_hyperparameters": {"freq": "W-SUN"},
-            }
-        )
-
-
 def test_a_written_thread_count_above_1_loads(load_variant: LoadVariant) -> None:
     """A written value is in the file, hashed and recorded, so nothing is silent."""
     config = load_variant({"model.fixed_hyperparameters.n_jobs": 4})

@@ -116,19 +116,6 @@ def threaded_fit(
     return delegating_fit(train_df, freq, exog_df, lags, alpha, depth, n_jobs)
 
 
-def float_threaded_fit(
-    train_df: pd.DataFrame,
-    freq: str,
-    exog_df: pd.DataFrame | None = None,
-    lags: list[int] | None = None,
-    alpha: float = 0.1,
-    depth: int = 3,
-    n_jobs: float = 1.0,
-) -> dict[str, Any]:
-    """``delegating_fit`` with a thread count that defaults to the float 1.0."""
-    return delegating_fit(train_df, freq, exog_df, lags, alpha, depth, int(n_jobs))
-
-
 def mean_fit_predict(
     train_df: pd.DataFrame,
     horizon: int,

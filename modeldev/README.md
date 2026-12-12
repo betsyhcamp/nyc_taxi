@@ -96,7 +96,7 @@ or through `**kwargs`. Every required parameter of either must be supplied.
 
 **`n_jobs` is written, or defaults to 1.** It is never searched. A value written in
 `features` or `fixed_hyperparameters` passes as written, since the files record it;
-where neither writes it, the endpoint's default must be the integer 1, so a model that
+where neither writes it, the endpoint's default must equal 1, so a model that
 silently runs every thread is refused. Wherever a study file sets `n_jobs`, a comment
 reads `# for reproducibility set n_jobs=1 for LightGBM; for other models, determine allowed n_jobs in model library docs`. Run studies side by side only when every
 `n_jobs` is 1, and expect one process loading XGBoost and LightGBM with `n_jobs` above
