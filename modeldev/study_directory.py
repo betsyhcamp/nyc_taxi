@@ -22,7 +22,6 @@ STUDIES_FOLDER = Path("local_outputs/dev/modeldev")
 """Where studies are written, under the repo root."""
 
 _DEPENDENCY_FILES = ("pyproject.toml", "uv.lock", ".python-version")
-_INPUTS = ("panel", "calendar", "additional_exog")
 # Train's snapshot names, as backtest_impl writes them.
 _SNAPSHOTS = {
     "panel": "time_series_snapshot.parquet",
@@ -104,8 +103,7 @@ def read_inputs(
     """
     frames: dict[str, pd.DataFrame | None] = {}
     sources: dict[str, Any] = {}
-    for name in _INPUTS:
-        location = getattr(config.inputs, name)
+    for name, location in config.inputs.model_dump().items():
         if location is None:
             frames[name] = None
             continue

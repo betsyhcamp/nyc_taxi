@@ -367,4 +367,6 @@ def study_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for name in ("pyproject.toml", "uv.lock", ".python-version"):
         shutil.copyfile(repo_root / name, root / name)
     monkeypatch.setenv("PROJECT_ROOT", str(root))
+    # Outside the root, so reading from the working folder instead fails.
+    monkeypatch.chdir(tmp_path)
     return root

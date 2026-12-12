@@ -8,6 +8,7 @@ from typing import Any
 import pandas as pd
 import stand_in_models
 
+from fcstnyctaxi.models import naive
 from modeldev._train import require_git_hash
 from modeldev.evaluation import PreparedStudy, prepare_study
 from modeldev.resolved_study import resolve_study
@@ -33,7 +34,9 @@ def test_a_study_directory_reads_back_as_the_config_code_and_inputs_it_ran(
 ) -> None:
     """A replay starts from these files, so each must be what the study ran."""
     (study_root / "tracked.txt").write_text("edited\n")
-    study_file = local_study({})
+    study_file = local_study(
+        {"benchmark.fit_predict_callable": "fcstnyctaxi.models.naive.naive_weekly"}
+    )
     config = load_study_config(study_file)
     resolved = resolve_study(config)
 
@@ -48,14 +51,16 @@ def test_a_study_directory_reads_back_as_the_config_code_and_inputs_it_ran(
         config_dir / "study.yaml": study_file,
         config_dir / "group_protocol.yaml": tmp_path / "group_protocol.yaml",
         code / "stand_in_models.py": Path(stand_in_models.__file__),
+        code / "fcstnyctaxi.models.naive.py": Path(naive.__file__),
         **{code / name: study_root / name for name in _DEPENDENCY_FILES},
     }
     for copied, source in copies.items():
         assert copied.read_bytes() == source.read_bytes()
-    assert json.loads((config_dir / "resolved_study.json").read_text()) == {
-        "config_hash": resolved.config_hash,
-        "content": resolved.content,
-    }
+    stored = json.loads((config_dir / "resolved_study.json").read_text())
+    assert stored == {"config_hash": resolved.config_hash, "content": resolved.content}
+    every_field = config.model_dump(mode="json")
+    del every_field["search"]["n_trials"]
+    assert stored["content"]["study"] == every_field
     git_hash = require_git_hash(study_root)
     diff = subprocess.run(
         ["git", "diff", "HEAD"], cwd=study_root, capture_output=True, check=True

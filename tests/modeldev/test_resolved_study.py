@@ -6,7 +6,7 @@ import pytest
 import yaml
 
 from modeldev.resolved_study import differing_keys, resolve_study
-from modeldev.study_config import StudyConfig, StudySearch
+from modeldev.study_config import StudyConfig
 
 LoadVariant = Callable[[dict[str, Any]], StudyConfig]
 LoadText = Callable[[str], StudyConfig]
@@ -16,18 +16,6 @@ def _respelled(text: str, old: str, new: str) -> str:
     """``text`` with its one ``old`` replaced; a missing ``old`` would pass as equal."""
     assert text.count(old) == 1
     return text.replace(old, new)
-
-
-def test_the_study_content_holds_every_field_but_n_trials(
-    load_variant: LoadVariant,
-) -> None:
-    """A field missing from the content would change without changing the hash."""
-    content = resolve_study(load_variant({})).content
-
-    assert set(content["study"]) == set(StudyConfig.model_fields)
-    assert set(content["study"]["search"]) == set(StudySearch.model_fields) - {
-        "n_trials"
-    }
 
 
 def test_the_hash_ignores_comments(
