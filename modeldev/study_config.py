@@ -26,6 +26,8 @@ from modeldev._train import (
     PANEL_REQUIRED_COLUMNS,
     TRAIN_MODELS_HOME,
     EvaluationPeriods,
+    Tiering,
+    Weighting,
     _load_config_file,
 )
 
@@ -108,6 +110,12 @@ class StudyInputs(BaseModel):
                 f"{location!r} is neither gs://<bucket>/<path> nor a local path."
             )
         return location
+
+
+class StudyStorage(BaseModel):
+    model_config = _SCHEMA
+
+    bucket_name: str
 
 
 class StudyFeatures(BaseModel):
@@ -287,11 +295,18 @@ BLOCKS: tuple[str, ...] = ("model", "benchmark")
 GROUP_PROTOCOL_KEYS: tuple[str, ...] = (
     "inputs.panel",
     "inputs.calendar",
+    "data",
+    "tiering",
+    "weighting",
+    "cross_validation",
+    "evaluation",
+    "aggregation",
     "validation_periods",
     "test_periods",
     "objective",
     "reference_metrics",
     "benchmark",
+    "storage",
 )
 STUDY_FILE_KEYS: tuple[str, ...] = (
     "group_protocol",
@@ -328,6 +343,13 @@ class StudyConfig(BaseModel):
 
     group_protocol: str
     inputs: StudyInputs
+    # Train's blocks; the backtest's are validated when composed.
+    data: dict[str, Any]
+    tiering: Tiering
+    weighting: Weighting
+    cross_validation: dict[str, Any]
+    evaluation: dict[str, Any]
+    aggregation: dict[str, Any]
     model: StudyModel
     benchmark: StudyModel
     search_space: dict[
@@ -346,6 +368,7 @@ class StudyConfig(BaseModel):
     fold_artifacts: Literal["none", "last", "last_per_month", "all"] | list[date] = (
         "last_per_month"
     )
+    storage: StudyStorage
 
     @field_validator("reference_metrics")
     @classmethod

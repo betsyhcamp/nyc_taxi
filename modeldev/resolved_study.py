@@ -1,19 +1,10 @@
-"""A study resolved with the Train settings it reads, and its hash."""
+"""A study resolved for running, and its hash."""
 
 import json
 from dataclasses import dataclass
 from hashlib import sha256
-from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
-from modeldev._train import (
-    BACKTEST_FRAGMENT,
-    DATA_FRAGMENT,
-    TrainModelingConfig,
-    _load_config_file,
-    compose_config,
-    train_modeling_bindings,
-)
 from modeldev.study_config import StudyConfig
 
 
@@ -61,39 +52,25 @@ def study_config_hash(content: dict[str, Any]) -> str:
     return f"sha256:{sha256(canonical_json(content).encode()).hexdigest()}"
 
 
-def resolve_study(config: StudyConfig, config_dir: Path) -> ResolvedStudy:
-    """Resolve a study with the Train settings it reads, and hash it.
+def resolve_study(config: StudyConfig) -> ResolvedStudy:
+    """Resolve a study and hash it.
 
     ``n_trials`` is left out, so a study can be extended without changing its hash.
     Horizon weights are normalized to sum to 1.
 
     Args:
-        config: The validated study config file.
-        config_dir: Train's config tree, holding ``base/`` and ``train/``.
-
-    Raises:
-        FileNotFoundError: If a Train layer does not exist.
+        config: The validated study.
 
     Returns:
         ResolvedStudy: The resolved content and its hash.
     """
     weights = config.objective.horizon_weights
     total = sum(weights.values())
-    modeling = cast(
-        TrainModelingConfig,
-        compose_config(config_dir, train_modeling_bindings()).config,
-    )
     content = {
         "study": study_content(config),
         "objective": {
             "horizon_weights": {key: weight / total for key, weight in weights.items()},
             "averaging": "each_origin_once",
-        },
-        "train_layers": {
-            "data": _load_config_file(config_dir / DATA_FRAGMENT)["data"],
-            "backtest": _load_config_file(config_dir / BACKTEST_FRAGMENT),
-            "tiering": modeling.tiering.model_dump(mode="json"),
-            "weighting": modeling.weighting.model_dump(mode="json"),
         },
     }
     return ResolvedStudy(content=content, config_hash=study_config_hash(content))

@@ -1,16 +1,13 @@
 import re
 from collections.abc import Callable
 from datetime import date
-from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import pytest
 import stand_in_models
-import yaml
 
 from fcstnyctaxi.lib.period_utils import derive_start_months
-from fcstnyctaxi.lib.utils import get_project_root_dir
 from modeldev._train import (
     GLOBAL_TIER,
     MalformedForecastError,
@@ -36,9 +33,6 @@ _WEIGHTED_3_TO_1 = {"objective.horizon_weights": {"horizon_1": 3.0, "horizon_2":
 def _origins(prepared: PreparedStudy, window: str) -> list[pd.Timestamp]:
     """A window's origins, ascending."""
     return sorted(pd.Timestamp(pair["origin"]) for pair in prepared.pairs[window])
-
-
-_REPO_CONFIG = get_project_root_dir() / "config"
 
 
 def _prepare(
@@ -87,18 +81,6 @@ def _model_values(summary: pd.DataFrame, prepared: PreparedStudy) -> pd.Series:
     return rows.set_index("horizon")["value"]
 
 
-def _set_layer_keys(path: Path, edits: dict[str, Any]) -> None:
-    """Set each dotted key in a Train layer file, adding it when absent."""
-    data = yaml.safe_load(path.read_text())
-    for dotted, value in edits.items():
-        *parents, leaf = dotted.split(".")
-        node = data
-        for key in parents:
-            node = node[key]
-        node[leaf] = value
-    path.write_text(yaml.safe_dump(data, sort_keys=False))
-
-
 def _latest_per_target_month(
     origins: list[pd.Timestamp], calendar: pd.DataFrame
 ) -> frozenset[pd.Timestamp]:
@@ -134,9 +116,7 @@ def test_a_resolved_study_of_another_config_is_refused(
     load_variant: LoadVariant, study_data: Any
 ) -> None:
     """Train's settings would come from a study other than the one run."""
-    other = resolve_study(
-        load_variant({"objective.metric": "wrmae_per_series"}), _REPO_CONFIG
-    )
+    other = resolve_study(load_variant({"objective.metric": "wrmae_per_series"}))
 
     with pytest.raises(ValueError, match=r"resolved\.content\['study'\] is not"):
         _prepare(load_variant({}), other, study_data)
@@ -146,7 +126,7 @@ def test_a_config_differing_only_in_n_trials_prepares(
     load_variant: LoadVariant, study_data: Any
 ) -> None:
     """A study extended with more trials is the same study."""
-    resolved = resolve_study(load_variant({}), _REPO_CONFIG)
+    resolved = resolve_study(load_variant({}))
 
     _prepare(load_variant({"n_trials": 5}), resolved, study_data)
 
@@ -156,7 +136,7 @@ def test_a_config_holding_nan_prepares_against_its_own_resolved_study(
 ) -> None:
     """Two dumps holding NaN are never equal under ``==``."""
     edits = {"model.features.lags": [1, float("nan")]}
-    resolved = resolve_study(load_variant(edits), _REPO_CONFIG)
+    resolved = resolve_study(load_variant(edits))
 
     _prepare(load_variant(edits), resolved, study_data)
 
@@ -166,7 +146,7 @@ def test_editing_the_config_or_resolved_study_after_preparing_changes_nothing(
 ) -> None:
     """The prepared study must run what was prepared, whatever its caller does next."""
     config = load_variant(_with_model("recording_fit_predict"))
-    resolved = resolve_study(config, _REPO_CONFIG)
+    resolved = resolve_study(config)
     prepared = _prepare(config, resolved, study_data)
 
     def _run() -> tuple[list[int], float]:
@@ -261,17 +241,13 @@ def test_an_additional_file_no_feature_comes_from_is_dropped(
     assert prepared.additional_exog is None
 
 
-def test_the_prepared_tiering_and_weighting_are_the_resolved_studys(
-    load_variant: LoadVariant, study_data: Any, config_dir: Path
+def test_the_prepared_tiering_and_weighting_are_the_protocols(
+    prepare_variant: PrepareVariant,
 ) -> None:
-    """Train's shipped values must not stand in for the resolved study's."""
-    _set_layer_keys(
-        config_dir / "train/modeling.yaml",
-        {"tiering.trailing_weeks": 13, "weighting.trailing_weeks": 8},
+    """Train's shipped values must not stand in for the protocol's."""
+    prepared = prepare_variant(
+        {"tiering.trailing_weeks": 13, "weighting.trailing_weeks": 8}
     )
-
-    config = load_variant({})
-    prepared = _prepare(config, resolve_study(config, config_dir), study_data)
 
     assert prepared.tiering.trailing_weeks == 13
     assert prepared.weighting.trailing_weeks == 8
@@ -289,14 +265,12 @@ def _validation_backtest(prepared: PreparedStudy) -> pd.DataFrame:
     ).monthly_series
 
 
-def test_a_study_tiers_and_scores_with_the_resolved_studys_tier_labels(
-    load_variant: LoadVariant, study_data: Any, config_dir: Path
+def test_a_study_tiers_and_scores_with_the_protocols_tier_labels(
+    prepare_variant: PrepareVariant,
 ) -> None:
-    """Train's shipped labels must not stand in for the resolved study's."""
+    """Train's shipped labels must not stand in for the protocol's."""
     labels = ["tier_one", "tier_two"]
-    _set_layer_keys(config_dir / "train/modeling.yaml", {"tiering.tier_labels": labels})
-    config = load_variant({})
-    prepared = _prepare(config, resolve_study(config, config_dir), study_data)
+    prepared = prepare_variant({"tiering.tier_labels": labels})
 
     tiers = set(_validation_backtest(prepared)["tier"])
     scored = evaluate_configuration(
@@ -319,17 +293,14 @@ def test_a_benchmark_receives_its_own_features(
     )
 
 
-def test_a_study_weights_series_with_the_resolved_studys_weighting(
-    load_variant: LoadVariant, study_data: Any, config_dir: Path
+def test_a_study_weights_series_with_the_protocols_weighting(
+    prepare_variant: PrepareVariant,
 ) -> None:
-    """Train's shipped weighting must not stand in for the resolved study's."""
-    config = load_variant({})
-    shipped = _prepare(config, resolve_study(config, _REPO_CONFIG), study_data)
-    _set_layer_keys(
-        config_dir / "train/modeling.yaml",
-        {"weighting.trailing_weeks": 4, "weighting.dampening": "sqrt"},
+    """Train's shipped weighting must not stand in for the protocol's."""
+    shipped = prepare_variant({})
+    edited = prepare_variant(
+        {"weighting.trailing_weeks": 4, "weighting.dampening": "sqrt"}
     )
-    edited = _prepare(config, resolve_study(config, config_dir), study_data)
 
     weights = [
         _validation_backtest(prepared)["series_weight"].to_numpy()
@@ -446,16 +417,14 @@ def test_validation_must_end_before_test_begins(
         prepare_variant(edits)
 
 
-@pytest.mark.parametrize("dotted", ["transformz", "cross_validation.step_szie"])
-def test_a_misspelled_key_in_the_backtest_layer_is_refused(
-    load_variant: LoadVariant, study_data: Any, config_dir: Path, dotted: str
+def test_a_misspelled_key_in_a_protocols_backtest_block_is_refused(
+    prepare_variant: PrepareVariant,
 ) -> None:
-    """tsbricks' schema accepts both and drops them silently."""
-    _set_layer_keys(config_dir / "train/backtest.yaml", {dotted: 1})
-    config = load_variant({})
-
-    with pytest.raises(ValueError, match=rf"discarded \['{re.escape(dotted)}'\]"):
-        _prepare(config, resolve_study(config, config_dir), study_data)
+    """tsbricks' schema accepts it and drops it silently."""
+    with pytest.raises(
+        ValueError, match=re.escape("discarded ['cross_validation.step_szie']")
+    ):
+        prepare_variant({"cross_validation.step_szie": 1})
 
 
 @pytest.mark.parametrize("policy", ["none", "last", "last_per_month", "all"])
@@ -560,6 +529,19 @@ def test_a_model_frequency_other_than_the_datas_is_refused(
     """The model would be fit at a frequency the panel does not carry."""
     with pytest.raises(ValueError, match="model.hyperparameters.freq is 'W-SAT'"):
         prepare_variant({"model.fixed_hyperparameters.freq": "W-SAT"})
+
+
+def test_a_protocol_frequency_other_than_the_models_is_refused(
+    prepare_variant: PrepareVariant,
+) -> None:
+    """The panel's declared frequency comes from the protocol, not Train's config."""
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "model.hyperparameters.freq is 'W-SUN' but data.freq is 'W-MON'"
+        ),
+    ):
+        prepare_variant({"data.freq": "W-MON"})
 
 
 def test_a_panel_with_no_history_at_validations_first_origin_is_refused(

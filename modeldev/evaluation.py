@@ -303,10 +303,10 @@ def prepare_study(
     first fit: its windows, origins and fold selections. Then preflight the model,
     and backtest the benchmark on each window.
 
-    Train's settings come from ``resolved`` alone, so what runs is what was hashed.
+    ``resolved`` must be this config's, so what runs is what was hashed.
 
     Args:
-        config: The validated study config file.
+        config: The validated study.
         resolved: ``resolve_study`` of ``config``.
         panel: The weekly panel, ``unique_id``, ``ds`` and ``y`` at least.
         calendar: The fiscal calendar, holding the five columns the code reads
@@ -318,8 +318,8 @@ def prepare_study(
             column of no input or of both; on a missing input column; if a window's
             months cannot be derived or its origins built; if validation does not end
             before test begins; if the panel starts after validation's earliest
-            origin; if Train's layers hold a key the backtest config
-            would discard; if ``fold_artifacts`` names a date that is no origin;
+            origin; if the protocol's backtest blocks hold a key the backtest
+            config would discard; if ``fold_artifacts`` names a date that is no origin;
             if the model fails its preflight (``run_preflight``); or if the
             benchmark's backtest fails, or a declared benchmark fit receives other
             settings (``backtest_the_benchmark_on_validation``).
@@ -362,10 +362,14 @@ def prepare_study(
         )
     _require_history_at_the_first_origin(panel, pairs)
 
-    layers = content["train_layers"]
+    backtest_layer = {
+        "cross_validation": config.cross_validation,
+        "evaluation": config.evaluation,
+        "aggregation": config.aggregation,
+    }
     parts = _config_parts(
-        layers["data"],
-        layers["backtest"],
+        config.data,
+        backtest_layer,
         config.model.fit_predict_callable,
         _hyperparameters(config.model, {}),
         list(pairs["validation"]),
@@ -386,10 +390,10 @@ def prepare_study(
 
     prepared = PreparedStudy(
         config=config,
-        data_layer=layers["data"],
-        backtest_layer=layers["backtest"],
-        tiering=Tiering.model_validate(layers["tiering"]),
-        weighting=Weighting.model_validate(layers["weighting"]),
+        data_layer=config.data,
+        backtest_layer=backtest_layer,
+        tiering=config.tiering,
+        weighting=config.weighting,
         horizon_weights=content["objective"]["horizon_weights"],
         panel=panel,
         calendar=calendar,

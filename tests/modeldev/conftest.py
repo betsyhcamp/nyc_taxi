@@ -1,5 +1,4 @@
 import copy
-import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,7 +9,6 @@ import pandas as pd
 import pytest
 import yaml
 
-from fcstnyctaxi.lib.utils import get_project_root_dir
 from modeldev import study_config
 from modeldev.evaluation import PreparedStudy, prepare_study
 from modeldev.resolved_study import resolve_study
@@ -54,6 +52,47 @@ objective:
   horizon_weights:
     horizon_1: 1.0
     horizon_2: 1.0
+
+data:
+  freq: W-SUN
+  id_col: unique_id
+  date_col: ds
+  target_col: y
+tiering:
+  trailing_weeks: 52
+  tier_labels:
+    - very_low
+    - low
+    - middle
+    - high
+    - very_high
+weighting:
+  trailing_weeks: 26
+  dampening: cbrt
+
+cross_validation:
+  mode: explicit
+evaluation:
+  native:
+    metrics:
+      definitions:
+        - name: mae
+          callable: tsbricks.blocks.metrics.mae
+          type: simple
+  aggregated:
+    metrics:
+      definitions:
+        - name: mae
+          callable: tsbricks.blocks.metrics.mae
+          type: simple
+aggregation:
+  calendar_source: null
+  timestamp_col: ds
+  period_col: fiscal_year_month
+  agg_func: sum
+
+storage:
+  bucket_name: bucket
 """
 
 _STUDY_FILE_YAML = """\
@@ -98,14 +137,6 @@ pruner: wilcoxon
 n_trials: 20
 fold_artifacts: last_per_month
 """
-
-
-@pytest.fixture
-def config_dir(tmp_path: Path) -> Path:
-    """A copy of the repo's config tree, for tests that edit a Train layer."""
-    copied = tmp_path / "config"
-    shutil.copytree(get_project_root_dir() / "config", copied)
-    return copied
 
 
 @pytest.fixture
@@ -284,7 +315,6 @@ def prepare_variant(
 ) -> Callable[..., PreparedStudy]:
     """Prepare the shared study config, edited as ``load_variant`` edits it, on the
     shared data or on frames given in its place."""
-    config_dir = get_project_root_dir() / "config"
 
     def _prepare(edits: dict[str, Any], **frames: pd.DataFrame | None) -> PreparedStudy:
         config = load_variant(edits)
@@ -293,6 +323,6 @@ def prepare_variant(
             "calendar": study_data.calendar,
             "additional_exog": study_data.additional_exog,
         } | frames
-        return prepare_study(config, resolve_study(config, config_dir), **inputs)
+        return prepare_study(config, resolve_study(config), **inputs)
 
     return _prepare

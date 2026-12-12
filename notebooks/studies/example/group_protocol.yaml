@@ -5,6 +5,19 @@ inputs:
   panel: gs://<bucket>/dev/feature/<feature_run_id>/time_series.parquet
   calendar: gs://<bucket>/dev/feature/<feature_run_id>/fiscal_calendar.parquet
 
+# Train's base/data.yaml block.
+data: {freq: W-SUN, id_col: unique_id, date_col: ds, target_col: y}
+# Train's train/modeling.yaml blocks.
+tiering: {trailing_weeks: 52, tier_labels: [very_low, low, middle, high, very_high]}
+weighting: {trailing_weeks: 26, dampening: cbrt}
+
+# Train's train/backtest.yaml blocks copied. Evaluation metrics defined here score no study.
+cross_validation: {mode: explicit}
+evaluation:
+  native: {metrics: {definitions: [{name: mae, callable: tsbricks.blocks.metrics.mae, type: simple}]}}
+  aggregated: {metrics: {definitions: [{name: mae, callable: tsbricks.blocks.metrics.mae, type: simple}]}}
+aggregation: {calendar_source: null, timestamp_col: ds, period_col: fiscal_year_month, agg_func: sum}
+
 validation_periods: {start_months: null, n_start_months: 8, start_month_step: 1, forecast_horizon_months: 2}
 test_periods: {start_months: null, n_start_months: 2, start_month_step: 1, forecast_horizon_months: 2}
 
@@ -20,3 +33,5 @@ benchmark:  # a benchmark names no features
   fit_predict_callable: fcstnyctaxi.models.naive.naive_weekly
   features: {}
   fixed_hyperparameters: {freq: W-SUN}
+
+storage: {bucket_name: <bucket>}
