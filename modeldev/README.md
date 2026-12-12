@@ -1,7 +1,7 @@
-# modeldev
+# `modeldev`: A model development harness
 
-The model development harness. A study tunes one model's hyperparameters on
-validation months and scores the choice once on test months. It is defined by two
+A study tunes one model's hyperparameters on
+validation months and scores the choice once on test months. A study is defined by two
 files, merged and checked completely before the first fit, then resolved and hashed so
 a resumed study provably runs what it started with.
 
@@ -28,12 +28,11 @@ names. Neither package is installed, so both resolve only from the repo root, as
 
 ## The group protocol and the study file
 
-A **group protocol** is an evaluation protocol, what OpenML calls a task: the data,
+A **group protocol** is an evaluation protocol common across a group of studies and the protocol includes the data,
 windows, objective, benchmark and Train's scoring settings that decide what a score
 means. Studies naming one group protocol, run on the same data, form a **comparable
-group**, whose scores can be ranked against each other. A **study file** names its
-group protocol and holds the candidate. A key belongs in the group protocol when two
-studies differing in it would score differently; the example group,
+group**, whose scores can be ranked apples-to-apples. A **study file** names its
+group protocol and holds the candidate settings. As an illustration, the example group,
 [`example/group_protocol.yaml`](../notebooks/studies/example/group_protocol.yaml) and
 [`example/xgboost_tuning.yaml`](../notebooks/studies/example/xgboost_tuning.yaml),
 shows the split.
@@ -81,69 +80,41 @@ is. It is a snapshot: nothing reads Train's config for it.
 
 ## Rules
 
-**Callables follow the pipeline contract** in `src/fcstnyctaxi/models/__init__.py` and
-live under `fcstnyctaxi.models` (Train's models) or `experimental_models.pipeline`
-(models not yet deployed). Location is the only signal a check can read, so a callable
-elsewhere is refused before its module is imported.
+**Callables follow the pipeline contract** in `src/fcstnyctaxi/models/__init__.py`. One
+outside `fcstnyctaxi.models` or `experimental_models.pipeline` is refused before import.
 
-**Each name in one place.** A name in two of `features`, `fixed_hyperparameters` and
-`search.space` is refused, and in both of the benchmark's `features` and
-`fixed_hyperparameters`. Hyperparameters end in the fit callable when one is
-declared, otherwise in the fit-and-predict callable. That endpoint must declare no
-`**kwargs` and must name every hyperparameter, so a misspelling fails at load. With a
-declared fit, the fit-and-predict callable must take every hyperparameter too, by name
-or through `**kwargs`. Every required parameter of either must be supplied.
+**Each name in one place:** `features`, `fixed_hyperparameters` or `search.space`. The
+callable receiving them must name each and take no `**kwargs`, so a misspelling fails.
 
-**`n_jobs` is written, or defaults to 1.** It is never searched. A value written in
-`features` or `fixed_hyperparameters` passes as written, since the files record it;
-where neither writes it, the endpoint's default must equal 1, so a model that
-silently runs every thread is refused. Wherever a study file sets `n_jobs`, a comment
-reads `# for reproducibility set n_jobs=1 for LightGBM; for other models, determine allowed n_jobs in model library docs`. Run studies side by side only when every
-`n_jobs` is 1, and expect one process loading XGBoost and LightGBM with `n_jobs` above
-1 not to speed LightGBM up. Nothing sets a thread variable: `OMP_NUM_THREADS=1` caps
-XGBoost whatever its `n_jobs`.
+**`n_jobs` is written, or defaults to 1.** It is never searched, and an unwritten one
+whose default isn't 1 is refused, since that model would silently run every thread.
+Wherever a study file sets `n_jobs`, a comment reads `# for reproducibility set n_jobs=1 for LightGBM; for other models, determine allowed n_jobs in model library docs`.
+Run studies side by side only when every `n_jobs` is 1; above 1, one process loading
+XGBoost and LightGBM may not speed LightGBM up. Nothing sets `OMP_NUM_THREADS=1`, which
+caps XGBoost whatever its `n_jobs`.
 
-**The benchmark is a model in another role.** Its callables are checked as the
-model's are, `n_jobs` included, from its own `features` and `fixed_hyperparameters`,
-since it has no search space. It declares no `save_callable`, since a benchmark's
-models are never saved. Its `name` differs from `model.name`, since one name in both
-roles would label two forecasts as one; compare a model with itself under two names.
-With a declared `fit_callable`, its validation backtest is recorded as the preflight
-records the model's fit: the fit must be called, and every call must receive exactly
-the benchmark's settings. Which folds called it is not checked.
+**The benchmark is a model in another role**, checked as the model is. It declares no
+`save_callable`, and its `name` must differ from `model.name`.
 
-**`freq` is a fixed hyperparameter** because tsbricks hands a callable only its
-hyperparameters, `predict_params` and `future_x_df`. `freq` and `lags`, like `n_jobs`,
-are refused from `search.space`, since a range yields only a number.
-`rolling_mean_window` can be searched; the example holds it fixed by choice.
+**`freq` is a fixed hyperparameter**, since a callable receives it no other way. `freq`,
+`lags` and `n_jobs` cannot be searched.
 
-**Each window lists or derives its start months.** A listed `start_months` must be
-strictly increasing, and `n_start_months` and `start_month_step` are then ignored, as
-in Train. `null` derives them as Train does, from those two fields: test's latest
-period ends on the panel's last complete month, and validation's on the month before
-test's first start month, so the windows meet without sharing an origin. With no test
-window, validation's ends on the last complete month. The windows share
-`forecast_horizon_months`. When both list their months, test must start after
-validation's last start month.
+**Each window lists or derives its start months.** A listed `start_months` overrides
+`n_start_months` and `start_month_step`; `null` derives them as Train does: test ends on
+the panel's last complete month, and validation on the month before test's first start
+month, or on the last complete month with no test window.
 
-**Features are columns the inputs carry.** `exog_features` may name any column of the
-calendar or the additional file, each once, so adding a feature is adding a column and
-naming it. It never names `unique_id`, `ds` or `y`, since the exogenous frame is joined
-onto the panel. Which input holds a name is checked once the inputs are read. Train
-keeps its fixed menu; a chosen feature joins Feature's contract when its model moves to
-`src/fcstnyctaxi/models/`.
+**Features are columns the inputs carry:** `exog_features` names any calendar or
+additional-file column but `unique_id`, `ds` and `y`. A new feature joins Feature's
+contract when its model moves to `src/fcstnyctaxi/models/`.
 
-**The objective falls as error falls.** `objective.metric` is `wape`, `wrmae_pooled` or
-`wrmae_per_series`, since a search keeps the lowest value and a signed bias metric is
-lowest for the most negative bias. Signed metrics remain valid `reference_metrics`. The
-horizon weights must sum to a finite total.
+**The objective falls as error falls:** `objective.metric` is `wape`, `wrmae_pooled` or
+`wrmae_per_series`, since a search keeps the lowest value; signed metrics go in
+`reference_metrics`.
 
-**YAML's float trap.** PyYAML reads `1e-8` as text, since a float needs a dot and a
-signed exponent: write `1.0e-8`. Numbers and booleans load strictly, and any text that
-parses as a number is refused with its fix, a quoted number included. In
-`fixed_hyperparameters` it would otherwise reach the model as text, and XGBoost fits
-`learning_rate='0.5'` without complaint. So text that looks like a number cannot be
-written anywhere, names and paths included.
+**YAML's float trap:** PyYAML reads `1e-8` as text; write `1.0e-8`. Text that parses as
+a number is refused anywhere, names and paths included, since XGBoost would fit
+`learning_rate='0.5'` without complaint.
 
 ## The resolved study and its hash
 
@@ -184,14 +155,9 @@ hashed. In order, it:
 1. backtests the benchmark once on each window, validation first, since its results
    depend on nothing a trial changes.
 
-**The preflight** runs the model on the whole panel at validation's earliest origin,
-each searched parameter at its `low`, so a model that cannot run fails before the
-benchmark is fitted. With a declared fit, it records what the fit receives at each
-call and refuses a wrapper that never calls it, or hands it other hyperparameters than
-the study resolved, compared as JSON so `True` and `1.0` differ from `1`. The wrapper
-must call the fit through its module global. With a declared save callable, it saves
-the fold's model into an empty temporary directory, whatever `fold_artifacts` says,
-and refuses a save that writes nothing.
+**The preflight** runs the model once on the whole panel at validation's earliest
+origin, each searched parameter at its `low`, so a model that fails, bypasses or
+misfeeds its declared fit, or saves nothing is refused before the benchmark is fitted.
 
 `evaluate_configuration(prepared, sampled=..., window=..., origins=..., purpose=...)`
 backtests the model with `sampled`, a value for each searched parameter or `{}` with no
@@ -249,27 +215,21 @@ local_outputs/dev/modeldev/<study_id>/
   sealed_test/  the test record, when the study has a test window
 ```
 
-The module copies record an uncommitted model, which `diff.patch` leaves out with every
-untracked file. A record is one configuration's scores on one whole window: Train's
-backtest and evaluate files under Train's names, the composed config the backtest ran,
-a copy of the calendar, the benchmark's monthly series, fold artifacts, and
-`manifest.json`, written last. A fold folder holds what the callable returned, so a
-missing `fitted_values.parquet` means none were returned and no `model/` means no save
-callable. A study is complete when every window's record has its manifest.
+Module copies record an uncommitted model, which `diff.patch` omits. A record is one
+configuration's scores on one window: Train's backtest and evaluate files, the composed
+config, the calendar, the benchmark's monthly series, fold artifacts, and
+`manifest.json`, written last; a study is complete when every record has its manifest.
+A fold folder holds only what the callable returned: no `fitted_values.parquet` means
+none were returned, and no `model/` means no save callable.
 
-**The comparable-group key.** Each manifest's `comparable_group` holds two hashes.
-`protocol` covers the group protocol's settings less its inputs and bucket; `data`
-covers each window's start months, the horizon, `y`'s dtype, and the panel's and
-calendar's rows up to the last scored week. A later Feature run leaves a group whole
-only if the windows and those rows are unchanged; derived start months move when a
-month completes.
-To find why two records differ: for the protocol, `differing_keys` on the two
-`config/resolved_study.json` contents; for the data, each manifest's start months, then
-`inputs/sources.json`, then the two snapshots up to the last scored week.
-
-The comparable-group key covers the protocol and the data, not code: when two records'
-`code/git_hash.txt` differ or either ends in `-dirty`, compare their `code/` before their
-scores.
+**The comparable-group key**, each manifest's `comparable_group`, is two hashes.
+`protocol` covers the group protocol less inputs and bucket; `data` covers the windows,
+horizon, `y`'s dtype, and the panel and calendar rows up to the last scored week, so a
+later Feature run splits a group only by moving derived start months or changing those
+rows. To trace a protocol difference, run `differing_keys` on the two
+`config/resolved_study.json` contents; for data, compare start months, then
+`inputs/sources.json`, then the snapshots. The key omits code: when `code/git_hash.txt`
+differs or ends in `-dirty`, compare `code/` before scores.
 
 **Uploading.** `task sync-study STUDY=<study folder>` copies the folder to the same path
 under the group protocol's bucket, every record manifest last, so a manifest in the
