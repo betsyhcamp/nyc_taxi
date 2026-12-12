@@ -268,6 +268,22 @@ tasks:
       - uv run streamlit run dashboard/backtest_app.py
 
   # ===========================================
+  # MODEL DEVELOPMENT
+  # ===========================================
+
+  sync-study:
+    desc: "Upload a finished study to its group protocol's bucket, at its path under local_outputs/, record manifests last. Run: task sync-study STUDY=local_outputs/dev/modeldev/<study_id>"
+    requires:
+      vars: [STUDY]
+    vars:
+      DEST:
+        sh: uv run python -c "import pathlib, yaml; s = pathlib.Path('{{.STUDY}}').resolve(); print('gs://' + yaml.safe_load(open(s / 'config/group_protocol.yaml'))['storage']['bucket_name'] + '/' + s.relative_to(pathlib.Path('local_outputs').resolve()).as_posix() + '/')"
+    cmds:
+      # A manifest in the bucket then means its record's files arrived first.
+      - gcloud storage rsync --recursive --exclude='(.*/)?manifest\.json$' '{{.STUDY}}' '{{.DEST}}'
+      - gcloud storage rsync --recursive '{{.STUDY}}' '{{.DEST}}'
+
+  # ===========================================
   # COMPOSITE TASKS
   # ===========================================
 
