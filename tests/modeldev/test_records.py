@@ -47,6 +47,8 @@ def test_the_key_changes_with_what_a_score_depends_on_and_nothing_else(
     assert month_end[202506] == _LAST_SCORED_WEEK
     panel, calendar = study_data.panel, study_data.calendar
     additional = study_data.additional_exog
+    noon = panel["ds"] == pd.Timestamp("2024-12-15")
+    assert noon.any()
 
     def key(edits: dict[str, Any], **frames: pd.DataFrame) -> dict[str, str]:
         prepared = prepare_variant(edits, **frames)
@@ -77,6 +79,13 @@ def test_the_key_changes_with_what_a_score_depends_on_and_nothing_else(
         "y_in_the_last_test_week": key({}, panel=_with_y_raised(panel, "2025-06-22")),
         "structural_calendar_column": key(
             {}, calendar=_with_fraction_raised(calendar, "2025-02-09")
+        ),
+        # Train refuses a panel row no exogenous row matches, so this model names none.
+        "time_of_day": key(
+            {"model.features.exog_features": []},
+            panel=panel.assign(
+                ds=panel["ds"].mask(noon, panel["ds"] + pd.Timedelta(hours=12))
+            ),
         ),
     }
     float32 = panel["y"].astype("float32")
@@ -188,19 +197,41 @@ def test_a_record_reads_back_as_the_evaluation_and_preparation_it_was_given(
     assert manifest["finished_at"] == "2026-01-05T09:04:00+00:00"
 
 
+def _fail_on_the_save(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stand-in save runs out of disk."""
+
+    def _failing_save(model_obj: Any, model_dir: Path) -> None:
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(stand_in_models, "save_one_file", _failing_save)
+
+
+def _fail_while_writing_the_manifest(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The manifest's file is created, then the disk runs out."""
+    write_text = Path.write_text
+
+    def _failing_write_text(path: Path, *args: Any, **kwargs: Any) -> int:
+        if path.name.startswith("manifest.json"):
+            path.touch()
+            raise OSError("no space left on device")
+        return write_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", _failing_write_text)
+
+
+@pytest.mark.parametrize("fail", [_fail_on_the_save, _fail_while_writing_the_manifest])
 def test_a_record_whose_writer_fails_has_no_manifest(
-    prepare_variant: PrepareVariant, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    prepare_variant: PrepareVariant,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fail: Callable[[pytest.MonkeyPatch], None],
 ) -> None:
     """A record without its manifest reads as incomplete, never as a finished score."""
     prepared = prepare_variant(_FIXED_SAVING)
     result = evaluate_configuration(
         prepared, sampled={}, window="validation", purpose="record"
     )
-
-    def _failing_save(model_obj: Any, model_dir: Path) -> None:
-        raise OSError("no space left on device")
-
-    monkeypatch.setattr(stand_in_models, "save_one_file", _failing_save)
+    fail(monkeypatch)
 
     with pytest.raises(OSError, match="no space left"):
         _write(tmp_path, prepared, result)

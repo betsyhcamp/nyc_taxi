@@ -33,9 +33,9 @@ _PROTOCOL_KEYS = tuple(
 
 
 def _row(values: tuple[Any, ...]) -> str:
-    """Dates as ISO dates and every other value as ``repr``, tab-separated."""
+    """Timestamps in ISO form and every other value as ``repr``, tab-separated."""
     return "\t".join(
-        value.date().isoformat() if isinstance(value, pd.Timestamp) else repr(value)
+        value.isoformat() if isinstance(value, pd.Timestamp) else repr(value)
         for value in values
     )
 
@@ -178,5 +178,8 @@ def write_record(
         # config cannot give these back.
         "start_months": list(prepared.start_months[window]),
     }
-    (record / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    # Renamed into place, so a failed write never leaves a manifest behind.
+    partial = record / "manifest.json.partial"
+    partial.write_text(json.dumps(manifest, indent=2) + "\n")
+    partial.replace(record / "manifest.json")
     return record
