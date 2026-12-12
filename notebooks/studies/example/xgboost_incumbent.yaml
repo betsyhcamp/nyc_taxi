@@ -1,0 +1,18 @@
+# The incumbent: Train's XGBoost as deployed, scored once by run_fixed. A snapshot; never updated.
+group_protocol: group_protocol.yaml
+inputs:
+  additional_exog: gs://<bucket>/dev/feature/<feature_run_id>/exogenous_features.parquet
+
+model:
+  name: xgboost_incumbent
+  fit_predict_callable: fcstnyctaxi.models.xgboost_weekly.xgboost_weekly
+  fit_callable: fcstnyctaxi.models.xgboost_weekly.xgboost_weekly_fit
+  save_callable: fcstnyctaxi.models.xgboost_weekly.xgboost_weekly_save
+  features:
+    exog_features: [fiscal_week_of_month, fiscal_month, weeks_in_month, count_workdays]
+    lags: [1, 52]
+    rolling_mean_window: 4
+  fixed_hyperparameters:
+    {freq: W-SUN, n_jobs: 1, max_depth: 6, learning_rate: 0.05, min_child_weight: 1, n_estimators: 1000}
+
+fold_artifacts: last_per_month

@@ -495,7 +495,6 @@ def _backtest(
 
 def _require_a_call(
     prepared: PreparedStudy,
-    sampled: dict[str, Any],
     window: str,
     origins: frozenset[pd.Timestamp] | None,
     purpose: str,
@@ -514,12 +513,6 @@ def _require_a_call(
         )
     if purpose == "record" and origins is not None:
         raise ValueError("A record call covers its whole window; pass origins=None.")
-    searched = prepared.config.search_space
-    if set(sampled) != set(searched):
-        raise ValueError(
-            f"sampled names {sorted(sampled)}; it must name exactly the search "
-            f"space's parameters, {sorted(searched)}."
-        )
 
 
 def _objective(
@@ -593,7 +586,8 @@ def evaluate_configuration(
 
     Args:
         prepared: ``prepare_study``'s result.
-        sampled: A value for each search space parameter, and nothing else.
+        sampled: A value for each searched parameter, ``{}`` for a study with no
+            search block; nothing checks it.
         window: ``"validation"``, or ``"test"`` for a record call when the study
             has a test window.
         origins: For a trial, a subset of the window's origins as ``pd.Timestamp``;
@@ -602,15 +596,14 @@ def evaluate_configuration(
 
     Raises:
         ValueError: On an unknown window or purpose; on a trial on the test
-            window; on ``origins`` with a record call; if ``sampled`` names other
-            than the search space's parameters; on an empty subset or an origin
-            outside the window; if the backtest fails, a malformed forecast
+            window; on ``origins`` with a record call; on an empty subset or an
+            origin outside the window; if the backtest fails, a malformed forecast
             included; or if a weighted horizon has no row or a non-finite value.
 
     Returns:
         Evaluation: The backtest, its scores, the objective and the per-origin rows.
     """
-    _require_a_call(prepared, sampled, window, origins, purpose)
+    _require_a_call(prepared, window, origins, purpose)
     config = prepared.config
     record = purpose == "record"
     backtest = _backtest(

@@ -32,12 +32,12 @@ def study_content(config: StudyConfig) -> dict[str, Any]:
     """The study part of a resolved study's content.
 
     Args:
-        config: The validated study config file.
+        config: The validated study.
 
     Returns:
-        dict[str, Any]: The file with its defaults, less ``n_trials``.
+        dict[str, Any]: The study with its defaults, less ``search.n_trials``.
     """
-    return config.model_dump(mode="json", exclude={"n_trials"})
+    return config.model_dump(mode="json", exclude={"search": {"n_trials"}})
 
 
 def study_config_hash(content: dict[str, Any]) -> str:
@@ -55,8 +55,8 @@ def study_config_hash(content: dict[str, Any]) -> str:
 def resolve_study(config: StudyConfig) -> ResolvedStudy:
     """Resolve a study and hash it.
 
-    ``n_trials`` is left out, so a study can be extended without changing its hash.
-    Horizon weights are normalized to sum to 1.
+    ``search.n_trials`` is left out, so a study can be extended without changing its
+    hash. Horizon weights are normalized to sum to 1.
 
     Args:
         config: The validated study.

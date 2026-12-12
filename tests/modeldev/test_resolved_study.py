@@ -6,7 +6,7 @@ import pytest
 import yaml
 
 from modeldev.resolved_study import differing_keys, resolve_study
-from modeldev.study_config import StudyConfig
+from modeldev.study_config import StudyConfig, StudySearch
 
 LoadVariant = Callable[[dict[str, Any]], StudyConfig]
 LoadText = Callable[[str], StudyConfig]
@@ -24,7 +24,10 @@ def test_the_study_content_holds_every_field_but_n_trials(
     """A field missing from the content would change without changing the hash."""
     content = resolve_study(load_variant({})).content
 
-    assert set(content["study"]) == set(StudyConfig.model_fields) - {"n_trials"}
+    assert set(content["study"]) == set(StudyConfig.model_fields)
+    assert set(content["study"]["search"]) == set(StudySearch.model_fields) - {
+        "n_trials"
+    }
 
 
 def test_the_hash_ignores_comments(
@@ -58,7 +61,7 @@ def test_the_hash_ignores_number_spelling(
 def test_the_hash_ignores_n_trials(load_variant: LoadVariant) -> None:
     """Extending a study raises n_trials, and must still resume."""
     assert (
-        resolve_study(load_variant({"n_trials": 50})).config_hash
+        resolve_study(load_variant({"search.n_trials": 50})).config_hash
         == resolve_study(load_variant({})).config_hash
     )
 
@@ -80,7 +83,7 @@ def test_the_hash_ignores_key_order_in_a_protocol_block(
 @pytest.mark.parametrize(
     ("edits", "path"),
     [
-        ({"pruner": "median"}, "study.pruner"),
+        ({"search.pruner": "median"}, "study.search.pruner"),
         (
             {"model.fixed_hyperparameters.freq": "W-MON"},
             "study.model.fixed_hyperparameters.freq",
@@ -127,7 +130,7 @@ def test_the_hash_changes_with_a_study_field(
         ("model.features.lags", {}),
         (
             "model.fixed_hyperparameters.alpha",
-            {"search_space": {"depth": {"type": "int", "low": 1, "high": 8}}},
+            {"search.space": {"depth": {"type": "int", "low": 1, "high": 8}}},
         ),
     ],
     ids=["feature_argument", "fixed_hyperparameter"],
@@ -160,9 +163,9 @@ def test_differing_keys_names_a_changed_nested_key_by_its_dotted_path(
 ) -> None:
     """The resume refusal must say which setting moved, not that the study did."""
     stored = resolve_study(load_variant({})).content
-    current = resolve_study(load_variant({"search_space.alpha.high": 0.5})).content
+    current = resolve_study(load_variant({"search.space.alpha.high": 0.5})).content
 
-    assert differing_keys(stored, current) == ["study.search_space.alpha.high"]
+    assert differing_keys(stored, current) == ["study.search.space.alpha.high"]
 
 
 def test_differing_keys_names_a_key_present_on_one_side_only(
@@ -171,9 +174,9 @@ def test_differing_keys_names_a_key_present_on_one_side_only(
     """A schema upgrade adds a field, which the refusal must name."""
     current = resolve_study(load_variant({})).content
     stored = copy.deepcopy(current)
-    del stored["study"]["pruner"]
+    del stored["study"]["search"]["pruner"]
 
-    assert differing_keys(stored, current) == ["study.pruner"]
+    assert differing_keys(stored, current) == ["study.search.pruner"]
 
 
 def test_differing_keys_are_sorted(load_variant: LoadVariant) -> None:
@@ -182,10 +185,10 @@ def test_differing_keys_are_sorted(load_variant: LoadVariant) -> None:
     current = resolve_study(
         load_variant(
             {
-                "pruner": "median",
+                "search.pruner": "median",
                 "fold_artifacts": "all",
-                "sampler.seed": 1,
-                "search_space.depth.high": 6,
+                "search.sampler.seed": 1,
+                "search.space.depth.high": 6,
                 "model.name": "stand_in_b",
                 "inputs.panel": "data/panel.parquet",
             }

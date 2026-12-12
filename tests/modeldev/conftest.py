@@ -116,25 +116,26 @@ model:
     freq: W-SUN
     n_jobs: 1
 
-search_space:
-  alpha:
-    type: float
-    low: 0.001
-    high: 1.0
-    log: true
-  depth:
-    type: int
-    low: 1
-    high: 8
+search:
+  space:
+    alpha:
+      type: float
+      low: 0.001
+      high: 1.0
+      log: true
+    depth:
+      type: int
+      low: 1
+      high: 8
+  sampler:
+    name: tpe
+    seed: 0
+    constant_liar: true
+    multivariate: true
+    n_startup_trials: 5
+  pruner: wilcoxon
+  n_trials: 20
 
-sampler:
-  name: tpe
-  seed: 0
-  constant_liar: true
-  multivariate: true
-  n_startup_trials: 5
-pruner: wilcoxon
-n_trials: 20
 fold_artifacts: last_per_month
 """
 

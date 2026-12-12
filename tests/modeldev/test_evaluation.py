@@ -128,7 +128,7 @@ def test_a_config_differing_only_in_n_trials_prepares(
     """A study extended with more trials is the same study."""
     resolved = resolve_study(load_variant({}))
 
-    _prepare(load_variant({"n_trials": 5}), resolved, study_data)
+    _prepare(load_variant({"search.n_trials": 5}), resolved, study_data)
 
 
 def test_a_config_holding_nan_prepares_against_its_own_resolved_study(
@@ -729,21 +729,8 @@ def test_a_trial_keeps_no_fold_artifacts_even_under_all(
         ({"test_periods": None}, {"window": "test"}, "window 'test' is not one of"),
         ({}, {"window": "test"}, "A trial on the test window"),
         ({}, {"purpose": "final"}, "purpose must be one of"),
-        ({}, {"sampled": {"alpha": 0.1}}, r"sampled names \['alpha'\]; it must"),
-        (
-            {},
-            {"sampled": _SAMPLED | {"gamma": 1.0}},
-            r"sampled names \['alpha', 'depth', 'gamma'\]; it must",
-        ),
     ],
-    ids=[
-        "unknown_window",
-        "no_test_window",
-        "trial_on_test",
-        "unknown_purpose",
-        "missing",
-        "added",
-    ],
+    ids=["unknown_window", "no_test_window", "trial_on_test", "unknown_purpose"],
 )
 def test_a_call_no_study_runs_is_refused(
     prepare_variant: PrepareVariant,

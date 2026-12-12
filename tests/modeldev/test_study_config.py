@@ -41,12 +41,12 @@ def test_the_shared_study_config_loads_with_what_the_tests_rely_on(
     assert "week_sin" in config.model.features.exog_features
     assert "reference_metrics" not in config.model_fields_set
     assert config.objective.metric == "wape"
-    assert set(_grid()["grid"]) == set(config.search_space)
+    assert set(_grid()["grid"]) == set(config.search.space)
 
 
 _N_JOBS_SEARCHED = {
     "model.fixed_hyperparameters": {"freq": "W-SUN"},
-    "search_space.n_jobs": {"type": "int", "low": 1, "high": 4},
+    "search.space.n_jobs": {"type": "int", "low": 1, "high": 4},
 }
 
 _SCHEMA_FAULTS = [
@@ -66,12 +66,12 @@ _SCHEMA_FAULTS = [
     ),
     pytest.param(
         {"model.features.depth": 3},
-        "model.features and search_space",
+        "model.features and search.space",
         id="name_in_features_and_searched",
     ),
     pytest.param(
         {"model.fixed_hyperparameters.alpha": 0.1},
-        "model.fixed_hyperparameters and search_space",
+        "model.fixed_hyperparameters and search.space",
         id="name_in_fixed_and_searched",
     ),
     pytest.param(
@@ -92,21 +92,21 @@ _SCHEMA_FAULTS = [
         "benchmark.name and model.name",
         id="role_names_equal",
     ),
-    pytest.param(_N_JOBS_SEARCHED, "search_space.n_jobs", id="n_jobs_searched"),
+    pytest.param(_N_JOBS_SEARCHED, "search.space.n_jobs", id="n_jobs_searched"),
     pytest.param(
         {
             "model.fixed_hyperparameters": {"n_jobs": 1},
-            "search_space.freq": {"type": "int", "low": 1, "high": 4},
+            "search.space.freq": {"type": "int", "low": 1, "high": 4},
         },
-        "search_space.freq",
+        "search.space.freq",
         id="freq_searched",
     ),
     pytest.param(
         {
             "model.features": {"exog_features": ["fiscal_month", "week_sin"]},
-            "search_space.lags": {"type": "int", "low": 1, "high": 52},
+            "search.space.lags": {"type": "int", "low": 1, "high": 52},
         },
-        "search_space.lags",
+        "search.space.lags",
         id="lags_searched",
     ),
     pytest.param(
@@ -130,34 +130,34 @@ _SCHEMA_FAULTS = [
         id="feature_repeated",
     ),
     pytest.param(
-        {"search_space.alpha.high": 0.001},
-        "search_space.alpha",
+        {"search.space.alpha.high": 0.001},
+        "search.space.alpha",
         id="low_not_below_high",
     ),
     pytest.param(
-        {"search_space.alpha.low": 0.0}, "search_space.alpha", id="log_with_zero_low"
+        {"search.space.alpha.low": 0.0}, "search.space.alpha", id="log_with_zero_low"
     ),
     pytest.param(
-        {"search_space.depth.high": 8.5}, "search_space.depth", id="int_bound_a_float"
+        {"search.space.depth.high": 8.5}, "search.space.depth", id="int_bound_a_float"
     ),
     pytest.param(
-        {"search_space.alpha.high": float("inf")},
-        "search_space.alpha",
+        {"search.space.alpha.high": float("inf")},
+        "search.space.alpha",
         id="infinite_high",
     ),
     pytest.param(
-        {"search_space.alpha.log": False, "search_space.alpha.low": float("-inf")},
-        "search_space.alpha",
+        {"search.space.alpha.log": False, "search.space.alpha.low": float("-inf")},
+        "search.space.alpha",
         id="infinite_low",
     ),
     pytest.param(
-        {"search_space.depth.high": 1},
-        "search_space.depth",
+        {"search.space.depth.high": 1},
+        "search.space.depth",
         id="int_low_not_below_high",
     ),
     pytest.param(
-        {"search_space.depth.log": True, "search_space.depth.low": 0},
-        "search_space.depth",
+        {"search.space.depth.log": True, "search.space.depth.low": 0},
+        "search.space.depth",
         id="int_log_with_zero_low",
     ),
     pytest.param(
@@ -229,43 +229,57 @@ _SCHEMA_FAULTS = [
         id="reference_repeated",
     ),
     pytest.param(
-        {"sampler": _grid(gamma=[1.0])}, "sampler.grid", id="grid_key_outside_space"
+        {"search.sampler": _grid(gamma=[1.0])},
+        "search.sampler.grid",
+        id="grid_key_outside_space",
     ),
     pytest.param(
-        {"sampler": {**_grid(), "grid": {"alpha": [0.01]}}},
-        "sampler.grid",
+        {"search.sampler": {**_grid(), "grid": {"alpha": [0.01]}}},
+        "search.sampler.grid",
         id="grid_key_missing",
     ),
     pytest.param(
-        {"sampler": _grid(alpha=[0.01, 2.0])},
-        "sampler.grid.alpha",
+        {"search.sampler": _grid(alpha=[0.01, 2.0])},
+        "search.sampler.grid.alpha",
         id="grid_out_of_range",
     ),
     pytest.param(
-        {"sampler": _grid(depth=[2, 4.5])}, "sampler.grid.depth", id="grid_float_in_int"
+        {"search.sampler": _grid(depth=[2, 4.5])},
+        "search.sampler.grid.depth",
+        id="grid_float_in_int",
     ),
-    pytest.param({"sampler": _grid(depth=[])}, "sampler.grid.depth", id="grid_empty"),
     pytest.param(
-        {"sampler": _grid(depth=[2, 2])}, "sampler.grid.depth", id="grid_repeated"
+        {"search.sampler": _grid(depth=[])},
+        "search.sampler.grid.depth",
+        id="grid_empty",
     ),
-    pytest.param({"sampler.seed": -1}, "sampler.tpe.seed", id="negative_seed"),
-    pytest.param({"sampler.seed": 2**32}, "sampler.tpe.seed", id="seed_too_large"),
     pytest.param(
-        {"sampler": {"name": "random", "seed": -1}},
-        "sampler.random.seed",
+        {"search.sampler": _grid(depth=[2, 2])},
+        "search.sampler.grid.depth",
+        id="grid_repeated",
+    ),
+    pytest.param(
+        {"search.sampler.seed": -1}, "search.sampler.tpe.seed", id="negative_seed"
+    ),
+    pytest.param(
+        {"search.sampler.seed": 2**32}, "search.sampler.tpe.seed", id="seed_too_large"
+    ),
+    pytest.param(
+        {"search.sampler": {"name": "random", "seed": -1}},
+        "search.sampler.random.seed",
         id="negative_random_seed",
     ),
     pytest.param(
-        {"sampler": _grid() | {"seed": -1}},
-        "sampler.grid.seed",
+        {"search.sampler": _grid() | {"seed": -1}},
+        "search.sampler.grid.seed",
         id="negative_grid_seed",
     ),
     pytest.param(
-        {"sampler.n_startup_trials": -1},
-        "sampler.tpe.n_startup_trials",
+        {"search.sampler.n_startup_trials": -1},
+        "search.sampler.tpe.n_startup_trials",
         id="negative_startup_trials",
     ),
-    pytest.param({"n_trials": 0}, "n_trials", id="no_trials"),
+    pytest.param({"search.n_trials": 0}, "search.n_trials", id="no_trials"),
     pytest.param({"fold_artifacts": []}, "fold_artifacts", id="fold_artifacts_empty"),
     pytest.param(
         {"fold_artifacts": [date(2025, 1, 12), date(2025, 1, 5)]},
@@ -395,10 +409,10 @@ def test_a_repeated_key_is_refused(
     study_file_yaml: str, load_study_text: Callable[..., StudyConfig]
 ) -> None:
     """PyYAML keeps the last of a repeated key, so the study would run only that one."""
-    search = "search_space:\n"
-    assert study_file_yaml.count(search) == 1
+    space = "  space:\n"
+    assert study_file_yaml.count(space) == 1
     repeated = study_file_yaml.replace(
-        search, search + "  alpha: {type: float, low: 0.5, high: 0.9}\n"
+        space, space + "    alpha: {type: float, low: 0.5, high: 0.9}\n"
     )
 
     with pytest.raises(ValueError, match="duplicate config key 'alpha'"):
@@ -514,10 +528,10 @@ def test_an_integer_in_a_float_ranges_grid_is_accepted(
     load_variant: LoadVariant,
 ) -> None:
     """Strict validation takes an integer for a float bound, so a grid does too."""
-    config = load_variant({"sampler": _grid(alpha=[1, 0.5])})
+    config = load_variant({"search.sampler": _grid(alpha=[1, 0.5])})
 
-    assert isinstance(config.sampler, GridSamplerSettings)
-    assert config.sampler.grid["alpha"] == [1, 0.5]
+    assert isinstance(config.search.sampler, GridSamplerSettings)
+    assert config.search.sampler.grid["alpha"] == [1, 0.5]
 
 
 def test_flow_and_block_style_load_equal_configs(
@@ -561,14 +575,14 @@ def test_strict_loading_reaches_the_nested_train_class(
 @pytest.mark.parametrize(
     ("edits", "path", "spelling"),
     [
-        ({"search_space.alpha.low": "1e-8"}, "search_space.alpha.low", "1.0e-08"),
+        ({"search.space.alpha.low": "1e-8"}, "search.space.alpha.low", "1.0e-08"),
         (
             {"model.fixed_hyperparameters.tolerance": "1e-8"},
             "model.fixed_hyperparameters.tolerance",
             "1.0e-08",
         ),
         ({"model.features.lags": [1, "1e-8"]}, "model.features.lags[1]", "1.0e-08"),
-        ({"search_space.depth.high": "3e3"}, "search_space.depth.high", "3000"),
+        ({"search.space.depth.high": "3e3"}, "search.space.depth.high", "3000"),
         (
             {"model.fixed_hyperparameters.tolerance": "inf"},
             "model.fixed_hyperparameters.tolerance",
@@ -644,7 +658,7 @@ _ZERO_SHOT = {
     "model.fit_callable": None,
     "model.features": {"exog_features": []},
     "model.fixed_hyperparameters": {"freq": "W-SUN", "revision": "main"},
-    "search_space": {"context_length": {"type": "int", "low": 16, "high": 128}},
+    "search.space": {"context_length": {"type": "int", "low": 16, "high": 128}},
 }
 
 
@@ -787,7 +801,7 @@ def test_a_zero_shot_callable_with_no_fit_and_no_n_jobs_is_accepted(
     """A strict fit-and-predict is its own endpoint, with nothing to fit or thread."""
     config = load_variant(_ZERO_SHOT)
 
-    assert set(config.search_space) == {"context_length"}
+    assert set(config.search.space) == {"context_length"}
 
 
 @pytest.mark.parametrize(
@@ -795,7 +809,7 @@ def test_a_zero_shot_callable_with_no_fit_and_no_n_jobs_is_accepted(
     [
         {"model.features.window": 4},
         {"model.fixed_hyperparameters.gamma": 1.0},
-        {"search_space.gamma": {"type": "float", "low": 0.1, "high": 1.0}},
+        {"search.space.gamma": {"type": "float", "low": 0.1, "high": 1.0}},
         {"benchmark.features.window": 4},
         {"benchmark.fixed_hyperparameters.gamma": 1.0},
     ],

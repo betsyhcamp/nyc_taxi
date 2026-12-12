@@ -1,14 +1,20 @@
+import pytest
+
 from fcstnyctaxi.lib.utils import get_project_root_dir
 from modeldev.study_config import load_study_config
 
-# A shipped config file, checked as tests/config/test_config_tree.py checks Train's.
-_EXAMPLE = (
-    get_project_root_dir() / "notebooks" / "studies" / "example" / "xgboost_tuning.yaml"
+# Shipped study files, checked as tests/config/test_config_tree.py checks Train's.
+_EXAMPLE_GROUP = get_project_root_dir() / "notebooks" / "studies" / "example"
+
+
+@pytest.mark.parametrize(
+    ("study_file", "searched"),
+    [("xgboost_tuning.yaml", True), ("xgboost_incumbent.yaml", False)],
 )
+def test_each_example_study_file_loads_with_the_shipped_homes(
+    study_file: str, searched: bool
+) -> None:
+    """Every check runs against the real callables, so the examples stay copyable."""
+    config = load_study_config(_EXAMPLE_GROUP / study_file)
 
-
-def test_the_example_study_config_file_loads_with_the_shipped_homes() -> None:
-    """Every check runs against the real callables, so the example stays copyable."""
-    config = load_study_config(_EXAMPLE)
-
-    assert config.search_space
+    assert (config.search is not None) == searched

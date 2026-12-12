@@ -50,7 +50,7 @@ _KEYWORD_KINDS = (
     inspect.Parameter.POSITIONAL_OR_KEYWORD,
     inspect.Parameter.KEYWORD_ONLY,
 )
-# Names refused from search_space, each with its reason.
+# Names refused from search.space, each with its reason.
 _UNSEARCHABLE = {
     "n_jobs": (
         "fix it at 1 in model.fixed_hyperparameters, since more threads make a fit "
@@ -288,6 +288,63 @@ class GridSamplerSettings(BaseModel):
     grid: dict[str, list[float | int]]
 
 
+class StudySearch(BaseModel):
+    """What a search samples, how, and for how many trials."""
+
+    model_config = _SCHEMA
+
+    space: dict[str, Annotated[FloatRange | IntRange, Field(discriminator="type")]]
+    sampler: Annotated[
+        TpeSamplerSettings | RandomSamplerSettings | GridSamplerSettings,
+        Field(discriminator="name"),
+    ]
+    pruner: Literal["wilcoxon", "median", "none"] = "wilcoxon"
+    n_trials: int = Field(default=100, gt=0)
+
+    @model_validator(mode="after")
+    def _unsearchable_names_are_not_searched(self) -> "StudySearch":
+        for name, reason in _UNSEARCHABLE.items():
+            if name in self.space:
+                raise ValueError(f"search.space.{name} is searched; {reason}.")
+        return self
+
+    @model_validator(mode="after")
+    def _grid_matches_the_search_space(self) -> "StudySearch":
+        """Optuna only warns on an out-of-range grid value, and runs it."""
+        if not isinstance(self.sampler, GridSamplerSettings):
+            return self
+        grid = self.sampler.grid
+        if set(grid) != set(self.space):
+            raise ValueError(
+                f"search.sampler.grid names {sorted(grid)} and search.space names "
+                f"{sorted(self.space)}; they must match."
+            )
+        for name, values in grid.items():
+            space = self.space[name]
+            if not values:
+                raise ValueError(f"search.sampler.grid.{name} is empty.")
+            if len(set(values)) != len(values):
+                raise ValueError(
+                    f"search.sampler.grid.{name} {values} repeats a value."
+                )
+            if isinstance(space, IntRange) and any(
+                isinstance(value, float) for value in values
+            ):
+                raise ValueError(
+                    f"search.sampler.grid.{name} {values} holds a float, and "
+                    f"search.space.{name} is an int range."
+                )
+            outside = [
+                value for value in values if not space.low <= value <= space.high
+            ]
+            if outside:
+                raise ValueError(
+                    f"search.sampler.grid.{name} holds {outside}, outside "
+                    f"search.space.{name}'s [{space.low}, {space.high}]."
+                )
+        return self
+
+
 BLOCKS: tuple[str, ...] = ("model", "benchmark")
 """The study config's model blocks; every loop over them reads this tuple."""
 
@@ -312,10 +369,7 @@ STUDY_FILE_KEYS: tuple[str, ...] = (
     "group_protocol",
     "inputs.additional_exog",
     "model",
-    "search_space",
-    "sampler",
-    "pruner",
-    "n_trials",
+    "search",
     "fold_artifacts",
 )
 
@@ -330,8 +384,8 @@ def _hyperparameter_places(
         f"{block}.features": settings.features.arguments,
         f"{block}.fixed_hyperparameters": settings.fixed_hyperparameters,
     }
-    if block == "model":
-        places["search_space"] = config.search_space
+    if block == "model" and config.search is not None:
+        places["search.space"] = config.search.space
     return places
 
 
@@ -352,19 +406,11 @@ class StudyConfig(BaseModel):
     aggregation: dict[str, Any]
     model: StudyModel
     benchmark: StudyModel
-    search_space: dict[
-        str, Annotated[FloatRange | IntRange, Field(discriminator="type")]
-    ]
+    search: StudySearch | None = None
     validation_periods: EvaluationPeriods
     test_periods: EvaluationPeriods | None = None
     objective: Objective
     reference_metrics: list[str] = ["wrmae_pooled", "signed_bias_pooled"]
-    sampler: Annotated[
-        TpeSamplerSettings | RandomSamplerSettings | GridSamplerSettings,
-        Field(discriminator="name"),
-    ]
-    pruner: Literal["wilcoxon", "median", "none"] = "wilcoxon"
-    n_trials: int = Field(default=100, gt=0)
     fold_artifacts: Literal["none", "last", "last_per_month", "all"] | list[date] = (
         "last_per_month"
     )
@@ -429,13 +475,6 @@ class StudyConfig(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _unsearchable_names_are_not_searched(self) -> "StudyConfig":
-        for name, reason in _UNSEARCHABLE.items():
-            if name in self.search_space:
-                raise ValueError(f"search_space.{name} is searched; {reason}.")
-        return self
-
-    @model_validator(mode="after")
     def _windows_are_ordered_and_aligned(self) -> "StudyConfig":
         """Derived months are known only once the panel is read, so the order is
         checked here only when both windows list theirs."""
@@ -484,40 +523,6 @@ class StudyConfig(BaseModel):
             f"objective.metric {metric!r} is among the default reference_metrics "
             f"{self.reference_metrics}; list reference_metrics without it."
         )
-
-    @model_validator(mode="after")
-    def _grid_matches_the_search_space(self) -> "StudyConfig":
-        """Optuna only warns on an out-of-range grid value, and runs it."""
-        if not isinstance(self.sampler, GridSamplerSettings):
-            return self
-        grid = self.sampler.grid
-        if set(grid) != set(self.search_space):
-            raise ValueError(
-                f"sampler.grid names {sorted(grid)} and search_space names "
-                f"{sorted(self.search_space)}; they must match."
-            )
-        for name, values in grid.items():
-            space = self.search_space[name]
-            if not values:
-                raise ValueError(f"sampler.grid.{name} is empty.")
-            if len(set(values)) != len(values):
-                raise ValueError(f"sampler.grid.{name} {values} repeats a value.")
-            if isinstance(space, IntRange) and any(
-                isinstance(value, float) for value in values
-            ):
-                raise ValueError(
-                    f"sampler.grid.{name} {values} holds a float, and "
-                    f"search_space.{name} is an int range."
-                )
-            outside = [
-                value for value in values if not space.low <= value <= space.high
-            ]
-            if outside:
-                raise ValueError(
-                    f"sampler.grid.{name} holds {outside}, outside "
-                    f"search_space.{name}'s [{space.low}, {space.high}]."
-                )
-        return self
 
 
 def _is_numeric_text(value: Any) -> bool:
