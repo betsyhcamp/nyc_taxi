@@ -260,7 +260,9 @@ callable. A study is complete when every window's record has its manifest.
 **The comparable-group key.** Each manifest's `comparable_group` holds two hashes.
 `protocol` covers the group protocol's settings less its inputs and bucket; `data`
 covers each window's start months, the horizon, `y`'s dtype, and the panel's and
-calendar's rows up to the last scored week, so a later Feature run leaves a group whole.
+calendar's rows up to the last scored week. A later Feature run leaves a group whole
+only if the windows and those rows are unchanged; derived start months move when a
+month completes.
 To find why two records differ: for the protocol, `differing_keys` on the two
 `config/resolved_study.json` contents; for the data, each manifest's start months, then
 `inputs/sources.json`, then the two snapshots up to the last scored week.
@@ -282,5 +284,5 @@ after the task returns.
    `inputs/time_series_snapshot.parquet` and `inputs/fiscal_calendar.parquet`.
 1. Point the study file's `inputs.additional_exog` at `inputs/additional_exog.parquet`,
    or delete it when the study has no such snapshot.
-1. Check out the commit in `code/git_hash.txt` and apply `code/diff.patch`, restoring
-   any copied module that was untracked.
+1. Check out the commit in `code/git_hash.txt`, less any `-dirty` suffix, then apply
+   `code/diff.patch` when present, restoring any copied module that was untracked.
