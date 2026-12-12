@@ -41,28 +41,26 @@ def test_the_study_content_holds_every_field_but_n_trials(
 
 
 def test_the_hash_ignores_comments(
-    study_config_yaml: str, load_study_text: LoadText, config_dir: Path
+    study_file_yaml: str, load_study_text: LoadText, config_dir: Path
 ) -> None:
     """A comment edit must not refuse a resume."""
     commented = "# A note on this study.\n" + _respelled(
-        study_config_yaml, "pruner: wilcoxon", "pruner: wilcoxon  # the default"
+        study_file_yaml, "pruner: wilcoxon", "pruner: wilcoxon  # the default"
     )
 
     assert (
         resolve_study(load_study_text(commented), config_dir).config_hash
-        == resolve_study(load_study_text(study_config_yaml), config_dir).config_hash
+        == resolve_study(load_study_text(study_file_yaml), config_dir).config_hash
     )
 
 
 def test_the_hash_ignores_number_spelling(
-    study_config_yaml: str, load_study_text: LoadText, config_dir: Path
+    study_file_yaml: str, load_study_text: LoadText, config_dir: Path
 ) -> None:
     """Two spellings of one float are one study."""
     hashes = {
         resolve_study(
-            load_study_text(
-                _respelled(study_config_yaml, "low: 0.001", f"low: {text}")
-            ),
+            load_study_text(_respelled(study_file_yaml, "low: 0.001", f"low: {text}")),
             config_dir,
         ).config_hash
         for text in ("1.0e-8", "0.00000001")

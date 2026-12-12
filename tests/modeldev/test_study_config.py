@@ -1,6 +1,8 @@
+import functools
 import re
 from collections.abc import Callable
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -13,6 +15,7 @@ from modeldev.study_config import (
     GridSamplerSettings,
     StudyConfig,
     _require_a_home,
+    load_study_config,
 )
 
 LoadVariant = Callable[[dict[str, Any]], StudyConfig]
@@ -320,31 +323,81 @@ def test_the_objective_among_listed_reference_metrics_names_the_field(
         load_variant({"reference_metrics": ["wape", "wrmae_pooled"]})
 
 
-@pytest.mark.parametrize("dotted", ["unknown_key", "model.unknown_key"])
-def test_an_unknown_key_is_refused(load_variant: LoadVariant, dotted: str) -> None:
+def test_an_unknown_nested_key_is_refused(load_variant: LoadVariant) -> None:
     """A misspelled key would otherwise leave its field at the default."""
-    with pytest.raises(ValidationError, match=rf"{re.escape(dotted)}\n  Extra inputs"):
-        load_variant({dotted: 1})
+    with pytest.raises(ValidationError, match=r"model\.unknown_key\n  Extra inputs"):
+        load_variant({"model.unknown_key": 1})
+
+
+def _written_in(
+    texts: dict[str, str], dotted: str, files: tuple[str, ...]
+) -> dict[str, str]:
+    """``texts`` with ``dotted`` written in exactly ``files``, holding its shared
+    value, or null when neither text holds it."""
+    data = {name: yaml.safe_load(text) for name, text in texts.items()}
+    *parents, leaf = dotted.split(".")
+    value = None
+    for mapping in data.values():
+        value = functools.reduce(dict.__getitem__, parents, mapping).pop(leaf, value)
+    for name in files:
+        functools.reduce(dict.__getitem__, parents, data[name])[leaf] = value
+    return {name: yaml.safe_dump(mapping) for name, mapping in data.items()}
+
+
+@pytest.mark.parametrize(
+    ("dotted", "files", "named"),
+    [
+        ("objective", ("study",), "study.yaml"),
+        ("fold_artifacts", ("protocol",), "group_protocol.yaml"),
+        ("objective", ("study", "protocol"), "study.yaml"),
+        ("inputs.panel", ("study",), "study.yaml"),
+        ("fold_artefacts", ("study",), "study.yaml"),
+    ],
+    ids=[
+        "protocol_key_in_the_study_file",
+        "study_key_in_the_protocol",
+        "key_in_both_files",
+        "panel_in_the_study_file",
+        "misspelled_key",
+    ],
+)
+def test_a_key_outside_its_files_tuple_is_refused_naming_the_file(
+    study_file_yaml: str,
+    group_protocol_yaml: str,
+    load_study_text: Callable[..., StudyConfig],
+    dotted: str,
+    files: tuple[str, ...],
+    named: str,
+) -> None:
+    """The merge would silently override or ignore a key written in the wrong file."""
+    texts = _written_in(
+        {"study": study_file_yaml, "protocol": group_protocol_yaml}, dotted, files
+    )
+
+    with pytest.raises(ValueError, match=rf"/{re.escape(named)} holds \['{dotted}'\]"):
+        load_study_text(texts["study"], texts["protocol"])
 
 
 def test_a_missing_benchmark_is_refused(
-    study_config_yaml: str, load_study_text: Callable[[str], StudyConfig]
+    study_file_yaml: str,
+    group_protocol_yaml: str,
+    load_study_text: Callable[..., StudyConfig],
 ) -> None:
-    """Every study is compared with a benchmark its file declares."""
-    data = yaml.safe_load(study_config_yaml)
+    """Every study is compared with a benchmark its group protocol declares."""
+    data = yaml.safe_load(group_protocol_yaml)
     del data["benchmark"]
 
     with pytest.raises(ValidationError, match=r"benchmark\n  Field required"):
-        load_study_text(yaml.safe_dump(data, sort_keys=False))
+        load_study_text(study_file_yaml, yaml.safe_dump(data, sort_keys=False))
 
 
 def test_a_repeated_key_is_refused(
-    study_config_yaml: str, load_study_text: Callable[[str], StudyConfig]
+    study_file_yaml: str, load_study_text: Callable[..., StudyConfig]
 ) -> None:
     """PyYAML keeps the last of a repeated key, so the study would run only that one."""
     search = "search_space:\n"
-    assert study_config_yaml.count(search) == 1
-    repeated = study_config_yaml.replace(
+    assert study_file_yaml.count(search) == 1
+    repeated = study_file_yaml.replace(
         search, search + "  alpha: {type: float, low: 0.5, high: 0.9}\n"
     )
 
@@ -353,13 +406,54 @@ def test_a_repeated_key_is_refused(
 
 
 def test_a_local_path_and_no_test_window_are_accepted(
-    load_variant: LoadVariant,
+    load_variant: LoadVariant, tmp_path: Path
 ) -> None:
     """An input may be a local path, and a study need not hold test months."""
     config = load_variant({"inputs.panel": "data/panel.parquet", "test_periods": None})
 
-    assert config.inputs.panel == "data/panel.parquet"
+    assert config.inputs.panel == str(tmp_path / "data" / "panel.parquet")
     assert config.test_periods is None
+
+
+def test_a_local_path_resolves_from_the_file_naming_it(
+    study_file_yaml: str,
+    group_protocol_yaml: str,
+    stand_in_homes: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One study file reads the same data from the command, a notebook or any folder."""
+    protocol = yaml.safe_load(group_protocol_yaml)
+    protocol["inputs"] = {
+        "panel": "../panel.parquet",
+        "calendar": "../calendar.parquet",
+    }
+    (tmp_path / "group").mkdir()
+    (tmp_path / "group" / "group_protocol.yaml").write_text(yaml.safe_dump(protocol))
+    study = yaml.safe_load(study_file_yaml)
+    study["group_protocol"] = "group/group_protocol.yaml"
+    study["inputs"]["additional_exog"] = "data/additional_exog.parquet"
+    (tmp_path / "study.yaml").write_text(yaml.safe_dump(study))
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path / "elsewhere")
+
+    config = load_study_config(Path("..") / "study.yaml")
+
+    assert config.group_protocol == str(tmp_path / "group" / "group_protocol.yaml")
+    assert config.inputs.panel == str(tmp_path / "panel.parquet")
+    assert config.inputs.calendar == str(tmp_path / "calendar.parquet")
+    assert config.inputs.additional_exog == str(
+        tmp_path / "data" / "additional_exog.parquet"
+    )
+
+
+def test_an_absolute_path_is_used_as_written(
+    load_variant: LoadVariant, tmp_path: Path
+) -> None:
+    """Only a relative path is rewritten; resolving would collapse this one's ``..``."""
+    written = str(tmp_path / "data" / ".." / "panel.parquet")
+
+    assert load_variant({"inputs.panel": written}).inputs.panel == written
 
 
 def test_any_column_an_input_may_carry_is_a_feature(load_variant: LoadVariant) -> None:
@@ -427,15 +521,15 @@ def test_an_integer_in_a_float_ranges_grid_is_accepted(
 
 
 def test_flow_and_block_style_load_equal_configs(
-    study_config_yaml: str, load_study_text: Callable[[str], StudyConfig]
+    study_file_yaml: str, load_study_text: Callable[..., StudyConfig]
 ) -> None:
     """YAML style is presentation, so it must not change what a file means."""
     flow = yaml.safe_dump(
-        yaml.safe_load(study_config_yaml), default_flow_style=True, sort_keys=False
+        yaml.safe_load(study_file_yaml), default_flow_style=True, sort_keys=False
     )
 
-    assert flow.startswith("{inputs: {")
-    assert load_study_text(flow) == load_study_text(study_config_yaml)
+    assert flow.startswith("{group_protocol: group_protocol.yaml, inputs: {")
+    assert load_study_text(flow) == load_study_text(study_file_yaml)
 
 
 def test_a_yaml_list_loads_in_each_sequence_field(load_variant: LoadVariant) -> None:

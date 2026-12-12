@@ -1,9 +1,7 @@
-# An example study config file to copy; modeldev/README.md explains each field.
-# The inputs are placeholders that pass validation: point them at a Feature run
-# before a real study. Both windows derive their months from the panel.
+# An example tuning study to copy; modeldev/README.md explains each field. Point
+# additional_exog at a Feature run before a real study.
+group_protocol: group_protocol.yaml
 inputs:
-  panel: gs://<bucket>/dev/feature/<feature_run_id>/time_series.parquet
-  calendar: gs://<bucket>/dev/feature/<feature_run_id>/fiscal_calendar.parquet
   additional_exog: gs://<bucket>/dev/feature/<feature_run_id>/exogenous_features.parquet
 
 model:
@@ -17,12 +15,6 @@ model:
     rolling_mean_window: 4 # searchable; held fixed here by choice
   fixed_hyperparameters: {freq: W-SUN, n_jobs: 1}
 
-benchmark:
-  name: naive
-  fit_predict_callable: fcstnyctaxi.models.naive.naive_weekly
-  features: {}
-  fixed_hyperparameters: {freq: W-SUN}
-
 # mlforecast's xgboost_space, adapted: its learning_rate floor of 0.001 cannot converge
 # within its 1,000-tree cap. min_child_weight is a hessian sum under the L1 loss, not a
 # row count, so narrow its range after a first study.
@@ -35,22 +27,6 @@ search_space:
   colsample_bytree: {type: float, low: 0.1,    high: 1.0}
   reg_lambda:       {type: float, low: 1.0e-8, high: 1.0,   log: true}
   reg_alpha:        {type: float, low: 1.0e-8, high: 1.0,   log: true}
-
-validation_periods:
-  start_months: null
-  n_start_months: 8
-  start_month_step: 1
-  forecast_horizon_months: 2
-test_periods:
-  start_months: null
-  n_start_months: 2
-  start_month_step: 1
-  forecast_horizon_months: 2
-
-objective:
-  metric: wape
-  horizon_weights: {horizon_1: 1.0, horizon_2: 1.0}
-reference_metrics: [wrmae_pooled, signed_bias_pooled]
 
 sampler: {name: tpe, seed: 0, constant_liar: true, multivariate: true, n_startup_trials: 10}
 pruner: wilcoxon

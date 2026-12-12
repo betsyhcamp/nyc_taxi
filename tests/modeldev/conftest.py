@@ -14,30 +14,18 @@ from fcstnyctaxi.lib.utils import get_project_root_dir
 from modeldev import study_config
 from modeldev.evaluation import PreparedStudy, prepare_study
 from modeldev.resolved_study import resolve_study
-from modeldev.study_config import StudyConfig, load_study_config
+from modeldev.study_config import (
+    GROUP_PROTOCOL_KEYS,
+    STUDY_FILE_KEYS,
+    StudyConfig,
+    load_study_config,
+)
 
 # reference_metrics is left to its default, which a test of the defaulted overlap needs.
-_STUDY_CONFIG_YAML = """\
+_GROUP_PROTOCOL_YAML = """\
 inputs:
   panel: gs://bucket/dev/feature/run_1/panel.parquet
   calendar: gs://bucket/dev/feature/run_1/calendar.parquet
-  additional_exog: gs://bucket/dev/feature/run_1/additional_exog.parquet
-
-model:
-  name: stand_in
-  fit_predict_callable: stand_in_models.delegating_fit_predict
-  fit_callable: stand_in_models.delegating_fit
-  features:
-    exog_features:
-      - fiscal_month
-      - week_sin
-      - weeks_in_month
-    lags:
-      - 1
-      - 52
-  fixed_hyperparameters:
-    freq: W-SUN
-    n_jobs: 1
 
 benchmark:
   name: stand_in_benchmark
@@ -45,17 +33,6 @@ benchmark:
   features: {}
   fixed_hyperparameters:
     freq: W-SUN
-
-search_space:
-  alpha:
-    type: float
-    low: 0.001
-    high: 1.0
-    log: true
-  depth:
-    type: int
-    low: 1
-    high: 8
 
 validation_periods:
   start_months:
@@ -77,6 +54,39 @@ objective:
   horizon_weights:
     horizon_1: 1.0
     horizon_2: 1.0
+"""
+
+_STUDY_FILE_YAML = """\
+group_protocol: group_protocol.yaml
+inputs:
+  additional_exog: gs://bucket/dev/feature/run_1/additional_exog.parquet
+
+model:
+  name: stand_in
+  fit_predict_callable: stand_in_models.delegating_fit_predict
+  fit_callable: stand_in_models.delegating_fit
+  features:
+    exog_features:
+      - fiscal_month
+      - week_sin
+      - weeks_in_month
+    lags:
+      - 1
+      - 52
+  fixed_hyperparameters:
+    freq: W-SUN
+    n_jobs: 1
+
+search_space:
+  alpha:
+    type: float
+    low: 0.001
+    high: 1.0
+    log: true
+  depth:
+    type: int
+    low: 1
+    high: 8
 
 sampler:
   name: tpe
@@ -99,27 +109,38 @@ def config_dir(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def study_config_yaml() -> str:
-    """A valid study config file naming the delegating stand-in pair and a strict
-    stand-in benchmark."""
-    return _STUDY_CONFIG_YAML
+def group_protocol_yaml() -> str:
+    """A valid group protocol naming a strict stand-in benchmark."""
+    return _GROUP_PROTOCOL_YAML
 
 
 @pytest.fixture
-def load_study_text(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Callable[[str], StudyConfig]:
-    """Load YAML text as a study config file, with the stand-ins' module among the
-    callable homes."""
+def study_file_yaml() -> str:
+    """A valid study file naming the delegating stand-in pair and the protocol beside
+    it."""
+    return _STUDY_FILE_YAML
+
+
+@pytest.fixture
+def stand_in_homes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stand-ins' module among the callable homes."""
     monkeypatch.setattr(
         study_config,
         "CALLABLE_HOMES",
         (*study_config.CALLABLE_HOMES, "stand_in_models"),
     )
 
-    def _load(text: str) -> StudyConfig:
+
+@pytest.fixture
+def load_study_text(tmp_path: Path, stand_in_homes: None) -> Callable[..., StudyConfig]:
+    """Write a study file and its group protocol side by side, and load the study."""
+
+    def _load(
+        study_text: str, protocol_text: str = _GROUP_PROTOCOL_YAML
+    ) -> StudyConfig:
+        (tmp_path / "group_protocol.yaml").write_text(protocol_text)
         path = tmp_path / "study.yaml"
-        path.write_text(text)
+        path.write_text(study_text)
         return load_study_config(path)
 
     return _load
@@ -138,14 +159,33 @@ def _edited(text: str, edits: dict[str, Any]) -> str:
     return yaml.safe_dump(data, sort_keys=False)
 
 
+def _owning_file(dotted: str) -> str:
+    """The file whose key tuple holds a dotted edit's key: two segments for inputs."""
+    segments = dotted.split(".")
+    key = ".".join(segments[:2]) if segments[0] == "inputs" else segments[0]
+    if key in GROUP_PROTOCOL_KEYS:
+        return "protocol"
+    assert key in STUDY_FILE_KEYS, f"{key} is in neither file's tuple"
+    return "study"
+
+
 @pytest.fixture
 def load_variant(
-    study_config_yaml: str, load_study_text: Callable[[str], StudyConfig]
+    group_protocol_yaml: str,
+    study_file_yaml: str,
+    load_study_text: Callable[..., StudyConfig],
 ) -> Callable[[dict[str, Any]], StudyConfig]:
-    """Load the shared study config file with each dotted path set to its value."""
+    """Load the shared study with each dotted path set to its value, in the file that
+    holds it."""
 
     def _load(edits: dict[str, Any]) -> StudyConfig:
-        return load_study_text(_edited(study_config_yaml, edits))
+        routed: dict[str, dict[str, Any]] = {"study": {}, "protocol": {}}
+        for dotted, value in edits.items():
+            routed[_owning_file(dotted)][dotted] = value
+        return load_study_text(
+            _edited(study_file_yaml, routed["study"]),
+            _edited(group_protocol_yaml, routed["protocol"]),
+        )
 
     return _load
 

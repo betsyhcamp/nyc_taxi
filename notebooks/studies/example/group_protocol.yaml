@@ -1,0 +1,22 @@
+# The example group protocol: what a score means for every study naming it. Studies
+# naming it, run on the same data, are comparable. Point the inputs at a Feature run
+# before a real study. Both windows derive their months from the panel.
+inputs:
+  panel: gs://<bucket>/dev/feature/<feature_run_id>/time_series.parquet
+  calendar: gs://<bucket>/dev/feature/<feature_run_id>/fiscal_calendar.parquet
+
+validation_periods: {start_months: null, n_start_months: 8, start_month_step: 1, forecast_horizon_months: 2}
+test_periods: {start_months: null, n_start_months: 2, start_month_step: 1, forecast_horizon_months: 2}
+
+# How each study is scored and ranked: the search minimizes objective as a hero metric,
+# and each record call also scores reference_metrics.
+objective:
+  metric: wape
+  horizon_weights: {horizon_1: 1.0, horizon_2: 1.0}
+reference_metrics: [wrmae_pooled, signed_bias_pooled]
+
+benchmark:  # a benchmark names no features
+  name: naive
+  fit_predict_callable: fcstnyctaxi.models.naive.naive_weekly
+  features: {}
+  fixed_hyperparameters: {freq: W-SUN}

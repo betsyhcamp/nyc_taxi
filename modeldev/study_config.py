@@ -1,4 +1,5 @@
-"""The study config file: its schema, strict loader, and checks on the code it names."""
+"""A study file and its group protocol: their schema, strict loader, and checks on the
+code they name."""
 
 import inspect
 import itertools
@@ -282,6 +283,27 @@ class GridSamplerSettings(BaseModel):
 BLOCKS: tuple[str, ...] = ("model", "benchmark")
 """The study config's model blocks; every loop over them reads this tuple."""
 
+# Which file may write each key; inputs' entries are named by dotted path.
+GROUP_PROTOCOL_KEYS: tuple[str, ...] = (
+    "inputs.panel",
+    "inputs.calendar",
+    "validation_periods",
+    "test_periods",
+    "objective",
+    "reference_metrics",
+    "benchmark",
+)
+STUDY_FILE_KEYS: tuple[str, ...] = (
+    "group_protocol",
+    "inputs.additional_exog",
+    "model",
+    "search_space",
+    "sampler",
+    "pruner",
+    "n_trials",
+    "fold_artifacts",
+)
+
 
 def _hyperparameter_places(
     config: "StudyConfig", block: str
@@ -299,10 +321,12 @@ def _hyperparameter_places(
 
 
 class StudyConfig(BaseModel):
-    """One study config file: everything that defines a study."""
+    """A study file merged with the group protocol it names: everything that defines a
+    study."""
 
     model_config = _SCHEMA
 
+    group_protocol: str
     inputs: StudyInputs
     model: StudyModel
     benchmark: StudyModel
@@ -646,24 +670,64 @@ def _check_callables(config: StudyConfig) -> None:
             )
 
 
+def _anchored(location: Any, folder: Path) -> Any:
+    """A relative local path resolved against ``folder``; anything else as written."""
+    if (
+        not isinstance(location, str)
+        or _URL_SCHEME.match(location)
+        or Path(location).is_absolute()
+    ):
+        return location
+    return str((folder / location).resolve())
+
+
+def _require_its_own_keys(
+    path: Path, data: dict[str, Any], allowed: tuple[str, ...]
+) -> None:
+    """Refuse a key the file's tuple lacks, whether the other file's or neither's."""
+    written = [key for key in data if key != "inputs"]
+    written += [f"inputs.{name}" for name in data.get("inputs", {})]
+    misplaced = [key for key in written if key not in allowed]
+    if misplaced:
+        raise ValueError(
+            f"{path} holds {misplaced}; this file may hold only {list(allowed)}."
+        )
+
+
 def load_study_config(path: Path) -> StudyConfig:
-    """Load and validate a study config file, strictly, and check the code it names.
+    """Load a study file and the group protocol it names, merge and validate them
+    strictly, and check the code they name.
+
+    A relative local path resolves from the folder of the file naming it.
 
     Args:
-        path: The study config file.
+        path: The study file.
 
     Raises:
-        ValueError: If the file repeats a key, is empty or is not a mapping; if a
-            value is text that parses as a number; or if a callable is outside
+        KeyError: If the study file names no ``group_protocol``.
+        ValueError: If a file repeats a key, is empty or is not a mapping; if a file
+            holds a key that belongs in the other file or in neither; if a value is
+            text that parses as a number; or if a callable is outside
             ``CALLABLE_HOMES``, does not resolve, or does not take the study's
             hyperparameters.
-        ValidationError: If the file does not satisfy ``StudyConfig``.
+        ValidationError: If the merged files do not satisfy ``StudyConfig``.
 
     Returns:
         StudyConfig: The validated study.
     """
     # Train's loader: yaml.safe_load keeps the last of a repeated key, silently.
-    data = _load_config_file(path)
+    study = _load_config_file(path)
+    study["group_protocol"] = _anchored(study["group_protocol"], path.parent)
+    protocol_path = Path(study["group_protocol"])
+    protocol = _load_config_file(protocol_path)
+    _require_its_own_keys(path, study, STUDY_FILE_KEYS)
+    _require_its_own_keys(protocol_path, protocol, GROUP_PROTOCOL_KEYS)
+    inputs = {
+        name: _anchored(location, file.parent)
+        for data, file in ((protocol, protocol_path), (study, path))
+        for name, location in data.get("inputs", {}).items()
+    }
+    data = {**protocol, **study, "inputs": inputs}
     _refuse_numeric_text(data, "")
     config = StudyConfig.model_validate(data, strict=True)
     _check_callables(config)
