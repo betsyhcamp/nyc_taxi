@@ -15,12 +15,7 @@ from fcstnyctaxi.lib.utils import get_project_root_dir
 from modeldev import study_config
 from modeldev.evaluation import PreparedStudy, prepare_study
 from modeldev.resolved_study import resolve_study
-from modeldev.study_config import (
-    GROUP_PROTOCOL_KEYS,
-    STUDY_FILE_KEYS,
-    StudyConfig,
-    load_study_config,
-)
+from modeldev.study_config import GROUP_PROTOCOL_KEYS, StudyConfig, load_study_config
 
 # reference_metrics is left to its default, which a test of the defaulted overlap needs.
 _GROUP_PROTOCOL_YAML = """\
@@ -194,39 +189,31 @@ def _edited(text: str, edits: dict[str, Any]) -> str:
     return yaml.safe_dump(data, sort_keys=False)
 
 
-def _owning_file(dotted: str) -> str:
-    """The file whose key tuple holds a dotted edit's key: two segments for inputs."""
-    segments = dotted.split(".")
-    key = ".".join(segments[:2]) if segments[0] == "inputs" else segments[0]
-    if key in GROUP_PROTOCOL_KEYS:
-        return "protocol"
-    assert key in STUDY_FILE_KEYS, f"{key} is in neither file's tuple"
-    return "study"
-
-
-def _routed(edits: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Dotted edits split by the file that holds each."""
-    routed: dict[str, dict[str, Any]] = {"study": {}, "protocol": {}}
+def _edited_texts(edits: dict[str, Any]) -> tuple[str, str]:
+    """The shared study file and group protocol, each dotted edit made in the file whose
+    tuple holds its key: two segments for inputs."""
+    study_edits: dict[str, Any] = {}
+    protocol_edits: dict[str, Any] = {}
     for dotted, value in edits.items():
-        routed[_owning_file(dotted)][dotted] = value
-    return routed
+        segments = dotted.split(".")
+        key = ".".join(segments[:2]) if segments[0] == "inputs" else segments[0]
+        edits_for_file = protocol_edits if key in GROUP_PROTOCOL_KEYS else study_edits
+        edits_for_file[dotted] = value
+    return (
+        _edited(_STUDY_FILE_YAML, study_edits),
+        _edited(_GROUP_PROTOCOL_YAML, protocol_edits),
+    )
 
 
 @pytest.fixture
 def load_variant(
-    group_protocol_yaml: str,
-    study_file_yaml: str,
     load_study_text: Callable[..., StudyConfig],
 ) -> Callable[[dict[str, Any]], StudyConfig]:
     """Load the shared study with each dotted path set to its value, in the file that
     holds it."""
 
     def _load(edits: dict[str, Any]) -> StudyConfig:
-        routed = _routed(edits)
-        return load_study_text(
-            _edited(study_file_yaml, routed["study"]),
-            _edited(group_protocol_yaml, routed["protocol"]),
-        )
+        return load_study_text(*_edited_texts(edits))
 
     return _load
 
@@ -353,11 +340,10 @@ def local_study(
     }
 
     def _write(edits: dict[str, Any]) -> Path:
-        routed = _routed(local | edits)
-        protocol = _edited(_GROUP_PROTOCOL_YAML, routed["protocol"])
-        (tmp_path / "group_protocol.yaml").write_text(protocol)
+        study_text, protocol_text = _edited_texts(local | edits)
+        (tmp_path / "group_protocol.yaml").write_text(protocol_text)
         path = tmp_path / "study.yaml"
-        path.write_text(_edited(_STUDY_FILE_YAML, routed["study"]))
+        path.write_text(study_text)
         return path
 
     return _write

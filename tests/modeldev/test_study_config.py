@@ -1,4 +1,3 @@
-import functools
 import re
 from collections.abc import Callable
 from datetime import date
@@ -343,29 +342,14 @@ def test_an_unknown_nested_key_is_refused(load_variant: LoadVariant) -> None:
         load_variant({"model.unknown_key": 1})
 
 
-def _written_in(
-    texts: dict[str, str], dotted: str, files: tuple[str, ...]
-) -> dict[str, str]:
-    """``texts`` with ``dotted`` written in exactly ``files``, holding its shared
-    value, or null when neither text holds it."""
-    data = {name: yaml.safe_load(text) for name, text in texts.items()}
-    *parents, leaf = dotted.split(".")
-    value = None
-    for mapping in data.values():
-        value = functools.reduce(dict.__getitem__, parents, mapping).pop(leaf, value)
-    for name in files:
-        functools.reduce(dict.__getitem__, parents, data[name])[leaf] = value
-    return {name: yaml.safe_dump(mapping) for name, mapping in data.items()}
-
-
 @pytest.mark.parametrize(
-    ("dotted", "files", "named"),
+    ("file", "dotted", "moved", "named"),
     [
-        ("objective", ("study",), "study.yaml"),
-        ("fold_artifacts", ("protocol",), "group_protocol.yaml"),
-        ("objective", ("study", "protocol"), "study.yaml"),
-        ("inputs.panel", ("study",), "study.yaml"),
-        ("fold_artefacts", ("study",), "study.yaml"),
+        ("study", "objective", True, "study.yaml"),
+        ("protocol", "fold_artifacts", True, "group_protocol.yaml"),
+        ("study", "objective", False, "study.yaml"),
+        ("study", "inputs.panel", True, "study.yaml"),
+        ("study", "fold_artefacts", False, "study.yaml"),
     ],
     ids=[
         "protocol_key_in_the_study_file",
@@ -379,17 +363,24 @@ def test_a_key_outside_its_files_tuple_is_refused_naming_the_file(
     study_file_yaml: str,
     group_protocol_yaml: str,
     load_study_text: Callable[..., StudyConfig],
+    file: str,
     dotted: str,
-    files: tuple[str, ...],
+    moved: bool,
     named: str,
 ) -> None:
     """The merge would silently override or ignore a key written in the wrong file."""
-    texts = _written_in(
-        {"study": study_file_yaml, "protocol": group_protocol_yaml}, dotted, files
-    )
+    data = {
+        "study": yaml.safe_load(study_file_yaml),
+        "protocol": yaml.safe_load(group_protocol_yaml),
+    }
+    target, source = data[file], data["protocol" if file == "study" else "study"]
+    key = dotted
+    if dotted.startswith("inputs."):
+        target, source, key = target["inputs"], source["inputs"], dotted.split(".")[1]
+    target[key] = source.pop(key) if moved else source.get(key, "written here")
 
     with pytest.raises(ValueError, match=rf"/{re.escape(named)} holds \['{dotted}'\]"):
-        load_study_text(texts["study"], texts["protocol"])
+        load_study_text(yaml.safe_dump(data["study"]), yaml.safe_dump(data["protocol"]))
 
 
 def test_a_missing_benchmark_is_refused(

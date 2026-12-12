@@ -16,7 +16,6 @@ from modeldev.records import comparable_group_key, write_record
 from modeldev.resolved_study import resolve_study
 
 PrepareVariant = Callable[..., PreparedStudy]
-Variant = tuple[dict[str, Any], dict[str, pd.DataFrame]]
 
 # By hand from the shared 4-4-5 calendar starting 2023-01-01: test scores 202505 and
 # 202506, and 202506's last week is 129 weeks in.
@@ -30,113 +29,69 @@ def _with_y_raised(panel: pd.DataFrame, week: str) -> pd.DataFrame:
     return panel.assign(y=panel["y"].where(~in_week, panel["y"] + 1.0))
 
 
-def _key_cases(data: Any) -> dict[str, tuple[Variant, Variant]]:
-    """Each case's two variants, as ``prepare_variant``'s edits and frames."""
-    panel, calendar, additional = data.panel, data.calendar, data.additional_exog
-    shared: Variant = ({}, {})
-    float32 = panel["y"].astype("float32")
-    week = calendar["ds"] == pd.Timestamp("2025-02-09")
-    edited_calendar = calendar.assign(
-        origin_month_fraction_elapsed=calendar["origin_month_fraction_elapsed"].where(
-            ~week, calendar["origin_month_fraction_elapsed"] + 0.01
-        )
+def _with_fraction_raised(calendar: pd.DataFrame, week: str) -> pd.DataFrame:
+    """The calendar with origin_month_fraction_elapsed raised by 0.01 in one week."""
+    in_week = calendar["ds"] == pd.Timestamp(week)
+    assert in_week.any()
+    fraction = calendar["origin_month_fraction_elapsed"]
+    return calendar.assign(
+        origin_month_fraction_elapsed=fraction.where(~in_week, fraction + 0.01)
     )
-    return {
-        "model_features": (
-            shared,
-            ({"model.features.exog_features": ["fiscal_month", "week_sin"]}, {}),
-        ),
-        "additional_values": (
-            shared,
-            (
-                {},
-                {
-                    "additional_exog": additional.assign(
-                        week_sin=additional["week_sin"] * 2
-                    )
-                },
-            ),
-        ),
-        "bucket": (shared, ({"storage.bucket_name": "other_bucket"}, {})),
-        "input_location": (
-            shared,
-            ({"inputs.panel": "gs://bucket/dev/feature/run_2/panel.parquet"}, {}),
-        ),
-        "y_before_the_first_origin": (
-            shared,
-            ({}, {"panel": _with_y_raised(panel, "2024-06-02")}),
-        ),
-        "y_in_the_last_test_week": (
-            shared,
-            ({}, {"panel": _with_y_raised(panel, "2025-06-22")}),
-        ),
-        "y_float32_against_float64": (
-            ({}, {"panel": panel.assign(y=float32.astype("float64"))}),
-            ({}, {"panel": panel.assign(y=float32)}),
-        ),
-        "structural_calendar_column": (shared, ({}, {"calendar": edited_calendar})),
-        "y_after_the_last_scored_week": (
-            shared,
-            ({}, {"panel": _with_y_raised(panel, "2025-06-29")}),
-        ),
-        "protocol_setting": (shared, ({"tiering.trailing_weeks": 26}, {})),
-    }
 
 
-@pytest.mark.parametrize(
-    ("case", "protocol_changed", "data_changed"),
-    [
-        ("model_features", False, False),
-        ("additional_values", False, False),
-        ("bucket", False, False),
-        ("input_location", False, False),
-        ("y_before_the_first_origin", False, True),
-        ("y_in_the_last_test_week", False, True),
-        ("y_float32_against_float64", False, True),
-        ("structural_calendar_column", False, True),
-        ("y_after_the_last_scored_week", False, False),
-        ("protocol_setting", True, False),
-    ],
-)
 def test_the_key_changes_with_what_a_score_depends_on_and_nothing_else(
-    prepare_variant: PrepareVariant,
-    study_data: Any,
-    case: str,
-    protocol_changed: bool,
-    data_changed: bool,
+    prepare_variant: PrepareVariant, study_data: Any
 ) -> None:
     """A key missing a scored input merges groups; one holding more splits them."""
     month_end = study_data.calendar.groupby("fiscal_year_month")["ds"].max()
     assert month_end[202506] == _LAST_SCORED_WEEK
+    panel, calendar = study_data.panel, study_data.calendar
+    additional = study_data.additional_exog
 
-    before, after = (
-        comparable_group_key(prepared, resolve_study(prepared.config))
-        for prepared in (
-            prepare_variant(edits, **frames)
-            for edits, frames in _key_cases(study_data)[case]
-        )
-    )
+    def key(edits: dict[str, Any], **frames: pd.DataFrame) -> dict[str, str]:
+        prepared = prepare_variant(edits, **frames)
+        return comparable_group_key(prepared, resolve_study(prepared.config))
 
-    assert (before["protocol"] != after["protocol"]) == protocol_changed
-    assert (before["data"] != after["data"]) == data_changed
+    shared = key({})
+    unchanged = {
+        "model_features": key(
+            {"model.features.exog_features": ["fiscal_month", "week_sin"]}
+        ),
+        "additional_values": key(
+            {}, additional_exog=additional.assign(week_sin=additional["week_sin"] * 2)
+        ),
+        "bucket": key({"storage.bucket_name": "other_bucket"}),
+        "input_location": key(
+            {"inputs.panel": "gs://bucket/dev/feature/run_2/panel.parquet"}
+        ),
+        "y_after_the_last_scored_week": key(
+            {}, panel=_with_y_raised(panel, "2025-06-29")
+        ),
+        # A refreshed Feature run republishes later weeks, which must not split a group.
+        "calendar_after_the_last_scored_week": key(
+            {}, calendar=_with_fraction_raised(calendar, "2025-07-06")
+        ),
+    }
+    data_changed = {
+        "y_before_the_first_origin": key({}, panel=_with_y_raised(panel, "2024-06-02")),
+        "y_in_the_last_test_week": key({}, panel=_with_y_raised(panel, "2025-06-22")),
+        "structural_calendar_column": key(
+            {}, calendar=_with_fraction_raised(calendar, "2025-02-09")
+        ),
+    }
+    float32 = panel["y"].astype("float32")
+    widened = key({}, panel=panel.assign(y=float32.astype("float64")))
+    narrow = key({}, panel=panel.assign(y=float32))
+    protocol_setting = key({"tiering.trailing_weeks": 26})
 
-
-def test_a_calendar_edit_after_the_last_scored_week_leaves_the_data_key(
-    prepare_variant: PrepareVariant, study_data: Any
-) -> None:
-    """A refreshed Feature run republishes later weeks, which must not split a group."""
-    calendar = study_data.calendar
-    later = calendar["ds"] == pd.Timestamp("2025-07-06")
-    fraction = calendar["origin_month_fraction_elapsed"]
-    edited = calendar.assign(origin_month_fraction_elapsed=fraction.where(~later, 0.9))
-
-    before, after = (
-        comparable_group_key(prepared, resolve_study(prepared.config))
-        for prepared in (prepare_variant({}), prepare_variant({}, calendar=edited))
-    )
-
-    assert later.any() and fraction[later].iloc[0] != 0.9
-    assert before["data"] == after["data"]
+    assert unchanged == dict.fromkeys(unchanged, shared)
+    for name, changed in data_changed.items():
+        assert changed["protocol"] == shared["protocol"], name
+        assert changed["data"] != shared["data"], name
+    assert widened["protocol"] == narrow["protocol"]
+    assert widened["data"] != narrow["data"]
+    assert protocol_setting["protocol"] != shared["protocol"]
+    assert protocol_setting["data"] == shared["data"]
 
 
 # A fixed run's model, returning fitted values and a model the stand-in save writes.
@@ -149,21 +104,35 @@ _STARTED = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
 _FINISHED = datetime(2026, 1, 5, 9, 4, tzinfo=UTC)
 
 
-def _write(study_dir: Path, prepared: PreparedStudy, result: Any) -> Path:
-    """Write the validation record with the study's own key."""
+def _write(
+    study_dir: Path, prepared: PreparedStudy, result: Any, window: str = "validation"
+) -> Path:
+    """Write the window's record with the study's own key."""
     return write_record(
         study_dir,
         prepared,
         result,
-        window="validation",
+        window=window,
         comparable_group=comparable_group_key(prepared, resolve_study(prepared.config)),
         started_at=_STARTED,
         finished_at=_FINISHED,
     )
 
 
+@pytest.mark.parametrize(
+    ("window", "folder", "months"),
+    [
+        ("validation", "validation", [202501, 202502, 202503]),
+        ("test", "sealed_test", [202505]),
+    ],
+)
 def test_a_record_reads_back_as_the_evaluation_and_preparation_it_was_given(
-    prepare_variant: PrepareVariant, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    prepare_variant: PrepareVariant,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    window: str,
+    folder: str,
+    months: list[int],
 ) -> None:
     """A record is read in place of a rerun, so each file must be what was scored."""
     prepared = prepare_variant(_FIXED_SAVING)
@@ -175,10 +144,10 @@ def test_a_record_reads_back_as_the_evaluation_and_preparation_it_was_given(
 
     monkeypatch.setattr(evaluation, "compute_backtest_outputs", _capturing)
     result = evaluate_configuration(
-        prepared, sampled={}, window="validation", purpose="record"
+        prepared, sampled={}, window=window, purpose="record"
     )
 
-    record = _write(tmp_path, prepared, result)
+    record = _write(tmp_path, prepared, result, window)
 
     backtest, scores = result.backtest, result.scores
     frames = {
@@ -190,8 +159,9 @@ def test_a_record_reads_back_as_the_evaluation_and_preparation_it_was_given(
         "period_metrics": scores.period_metrics,
         "summary_metrics": scores.summary_metrics,
         "fiscal_calendar": prepared.calendar,
-        "benchmark_monthly_series": prepared.benchmark_monthly_series["validation"],
+        "benchmark_monthly_series": prepared.benchmark_monthly_series[window],
     }
+    assert record == tmp_path / folder
     for name, frame in frames.items():
         pd.testing.assert_frame_equal(
             pd.read_parquet(record / f"{name}.parquet"), frame
@@ -201,6 +171,8 @@ def test_a_record_reads_back_as_the_evaluation_and_preparation_it_was_given(
     assert (record / "composed_config.yaml").read_bytes() == (
         tmp_path / "received.yaml"
     ).read_bytes()
+    saved = yaml.safe_load((record / "composed_config.yaml").read_text())
+    assert saved["cross_validation"]["forecast_origins"] == list(prepared.pairs[window])
     assert backtest.fold_artifacts
     for origin, fold in backtest.fold_artifacts.items():
         folder = record / "fold_artifacts" / origin.date().isoformat()
@@ -211,7 +183,7 @@ def test_a_record_reads_back_as_the_evaluation_and_preparation_it_was_given(
     assert manifest["comparable_group"] == comparable_group_key(
         prepared, resolve_study(prepared.config)
     )
-    assert manifest["start_months"] == [202501, 202502, 202503]
+    assert manifest["start_months"] == months
     assert manifest["started_at"] == "2026-01-05T09:00:00+00:00"
     assert manifest["finished_at"] == "2026-01-05T09:04:00+00:00"
 
@@ -237,30 +209,6 @@ def test_a_record_whose_writer_fails_has_no_manifest(
     assert not (tmp_path / "validation" / "manifest.json").exists()
 
 
-def test_a_test_record_saves_its_own_windows_origins_in_its_own_folder(
-    prepare_variant: PrepareVariant, tmp_path: Path
-) -> None:
-    """The sealed test score must not carry validation's composition."""
-    prepared = prepare_variant(_FIXED_SAVING)
-    result = evaluate_configuration(
-        prepared, sampled={}, window="test", purpose="record"
-    )
-
-    record = write_record(
-        tmp_path,
-        prepared,
-        result,
-        window="test",
-        comparable_group=comparable_group_key(prepared, resolve_study(prepared.config)),
-        started_at=_STARTED,
-        finished_at=_FINISHED,
-    )
-
-    saved = yaml.safe_load((record / "composed_config.yaml").read_text())
-    assert record == tmp_path / "sealed_test"
-    assert saved["cross_validation"]["forecast_origins"] == list(prepared.pairs["test"])
-
-
 def test_folds_that_returned_nothing_and_no_save_leave_no_fold_folder(
     prepare_variant: PrepareVariant, tmp_path: Path
 ) -> None:
@@ -272,6 +220,7 @@ def test_folds_that_returned_nothing_and_no_save_leave_no_fold_folder(
 
     record = _write(tmp_path, prepared, result)
 
+    assert prepared.config.search is None
     assert result.backtest.fold_artifacts
     assert prepared.config.model.save_callable is None
     assert not (record / "fold_artifacts").exists()

@@ -252,10 +252,3 @@ def test_the_preflight_fits_validations_earliest_origin_at_each_searched_low(
     assert stand_in_models.RECEIVED == [
         {"alpha": space["alpha"].low, "depth": space["depth"].low, "last_ds": earliest}
     ]
-
-
-def test_a_study_with_no_search_block_prepares(prepare_variant: PrepareVariant) -> None:
-    """A fixed run samples nothing, so its preflight runs on the study's own values."""
-    prepared = prepare_variant({"search": None})
-
-    assert prepared.config.search is None

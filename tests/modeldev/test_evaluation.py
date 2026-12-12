@@ -241,18 +241,6 @@ def test_an_additional_file_no_feature_comes_from_is_dropped(
     assert prepared.additional_exog is None
 
 
-def test_the_prepared_tiering_and_weighting_are_the_protocols(
-    prepare_variant: PrepareVariant,
-) -> None:
-    """Train's shipped values must not stand in for the protocol's."""
-    prepared = prepare_variant(
-        {"tiering.trailing_weeks": 13, "weighting.trailing_weeks": 8}
-    )
-
-    assert prepared.tiering.trailing_weeks == 13
-    assert prepared.weighting.trailing_weeks == 8
-
-
 def _validation_backtest(prepared: PreparedStudy) -> pd.DataFrame:
     """The model's monthly series over the validation window."""
     return _backtest(
@@ -270,13 +258,16 @@ def test_a_study_tiers_and_scores_with_the_protocols_tier_labels(
 ) -> None:
     """Train's shipped labels must not stand in for the protocol's."""
     labels = ["tier_one", "tier_two"]
-    prepared = prepare_variant({"tiering.tier_labels": labels})
+    prepared = prepare_variant(
+        {"tiering.tier_labels": labels, "tiering.trailing_weeks": 13}
+    )
 
     tiers = set(_validation_backtest(prepared)["tier"])
     scored = evaluate_configuration(
         prepared, sampled=_SAMPLED, window="validation", purpose="record"
     ).scores.fold_metrics
 
+    assert prepared.tiering.trailing_weeks == 13
     assert tiers == set(labels)
     assert set(labels) <= set(scored["tier"])
 
@@ -307,6 +298,7 @@ def test_a_study_weights_series_with_the_protocols_weighting(
         for prepared in (shipped, edited)
     ]
 
+    assert edited.weighting.trailing_weeks == 4
     assert len(weights[0]) == len(weights[1])
     assert (weights[0] != weights[1]).any()
 
