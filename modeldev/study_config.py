@@ -26,6 +26,7 @@ from modeldev._train import (
     PANEL_REQUIRED_COLUMNS,
     TRAIN_MODELS_HOME,
     EvaluationPeriods,
+    StorageSettings,
     Tiering,
     Weighting,
     _load_config_file,
@@ -107,12 +108,6 @@ class StudyInputs(BaseModel):
                 f"{location!r} is neither gs://<bucket>/<path> nor a local path."
             )
         return location
-
-
-class StudyStorage(BaseModel):
-    model_config = _SCHEMA
-
-    bucket_name: str
 
 
 class StudyFeatures(BaseModel):
@@ -411,7 +406,7 @@ class StudyConfig(BaseModel):
     fold_artifacts: Literal["none", "last", "last_per_month", "all"] | list[date] = (
         "last_per_month"
     )
-    storage: StudyStorage
+    storage: StorageSettings
 
     @field_validator("reference_metrics")
     @classmethod

@@ -30,6 +30,7 @@ from fcstnyctaxi.lib.period_utils import (
 )
 from fcstnyctaxi.lib.run_identity import mint_run_id
 from fcstnyctaxi.lib.utils import get_project_root_dir, require_git_hash
+from fcstnyctaxi.schemas.config.environment import StorageSettings
 from fcstnyctaxi.schemas.config.train import (
     EvaluationPeriods,
     Tiering,
@@ -52,6 +53,7 @@ __all__ = [
     "EvaluateOutputs",
     "EvaluationPeriods",
     "MalformedForecastError",
+    "StorageSettings",
     "Tiering",
     "Weighting",
     "_check_cross_field",
