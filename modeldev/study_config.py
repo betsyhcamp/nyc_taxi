@@ -741,9 +741,11 @@ def load_study_config(path: Path) -> StudyConfig:
     """
     # Train's loader: yaml.safe_load keeps the last of a repeated key, silently.
     study = _load_config_file(path)
+    _refuse_numeric_text(study, "")
     study["group_protocol"] = _anchored(study["group_protocol"], path.parent)
     protocol_path = Path(study["group_protocol"])
     protocol = _load_config_file(protocol_path)
+    _refuse_numeric_text(protocol, "")
     _require_its_own_keys(path, study, STUDY_FILE_KEYS)
     _require_its_own_keys(protocol_path, protocol, GROUP_PROTOCOL_KEYS)
     inputs = {
@@ -752,7 +754,6 @@ def load_study_config(path: Path) -> StudyConfig:
         for name, location in data.get("inputs", {}).items()
     }
     data = {**protocol, **study, "inputs": inputs}
-    _refuse_numeric_text(data, "")
     config = StudyConfig.model_validate(data, strict=True)
     _check_callables(config)
     return config

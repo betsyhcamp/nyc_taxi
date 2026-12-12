@@ -606,8 +606,9 @@ def test_text_yaml_reads_as_no_float_is_refused_with_yamls_rule(
             {"model.fixed_hyperparameters.n_jobs": "1"},
             "model.fixed_hyperparameters.n_jobs",
         ),
+        ({"inputs.panel": "123"}, "inputs.panel"),
     ],
-    ids=["start_month", "fixed"],
+    ids=["start_month", "fixed", "relative_path"],
 )
 def test_a_quoted_number_is_refused_with_drop_the_quotes(
     load_variant: LoadVariant, edits: dict[str, Any], path: str
