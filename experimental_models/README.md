@@ -2,9 +2,11 @@
 
 Callables for models that are not deployed. Top-level modules serve the notebooks
 under the development contract; `pipeline/` serves studies under the pipeline
-contract in `src/fcstnyctaxi/models/__init__.py`. The rule that puts a callable here
-rather than in `src/fcstnyctaxi/models/`, stated once and only here: **the rule is
-about callables, not models.** A deployed model's pipeline callable lives in
+contract in `src/fcstnyctaxi/models/__init__.py`, and
+[`pipeline/README.md`](pipeline/README.md) is the guide to writing one. A study checks
+a callable's signature, not where it lives, so `pipeline/` is a convention. The rule
+that puts a callable here rather than in `src/fcstnyctaxi/models/`, stated once and
+only here: **the rule is about callables, not models.** A deployed model's pipeline callable lives in
 `fcstnyctaxi/models/` and ships in the image. A model used by both notebooks and
 studies needs one callable of each kind, as LightGBM has.
 
@@ -12,7 +14,7 @@ studies needs one callable of each kind, as LightGBM has.
 
 A callable cannot tell the two frames apart, so one module cannot serve both.
 
-| contract    | home                                        | `future_x_df` is                                     | who selects columns                           |
+| contract    | lives in                                    | `future_x_df` is                                     | who selects columns                           |
 | ----------- | ------------------------------------------- | ---------------------------------------------------- | --------------------------------------------- |
 | development | top-level modules here                      | the raw `ds`-keyed fiscal calendar                   | the callable, from its own constant           |
 | pipeline    | `fcstnyctaxi/models/`, and `pipeline/` here | a frame keyed `["unique_id", "ds"]`, already trimmed | the impl, from `model_settings.exog_features` |
@@ -35,9 +37,9 @@ checks later runs against. What they are not is *deployed*: they are absent from
 does not carry their dependencies.
 
 A model leaves this directory by being chosen, not by being finished. A `pipeline/`
-model moves to `src/fcstnyctaxi/models/` unchanged, since both homes share one
-contract, and registers through Train's usual path: its config, a `model_settings`
-entry, the image probe's import, and its libraries in the `train` group. A study may
+model moves to `src/fcstnyctaxi/models/` unchanged, since both share one contract,
+and registers through Train's usual path: its config, a `model_settings` entry, the
+image probe's import, and its libraries in the `train` group. A study may
 name any input column as a feature, and Train only the columns of Feature's contract,
 so a feature the model was chosen with joins that contract when the model moves.
 
