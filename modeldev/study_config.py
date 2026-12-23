@@ -34,7 +34,8 @@ from modeldev._train import (
 
 # Strict here as well as at load, for direct construction; only the strict load call
 # reaches the nested EvaluationPeriods, a lax Train class. ser_json_inf_nan keeps the
-# hash telling infinity and NaN in an Any field from null; by default all dump as null.
+# resolved study telling infinity and NaN in an Any field from null; by default all
+# dump as null.
 # Pydantic reads it from the model dumped, StudyConfig, for every nested model.
 _SCHEMA = ConfigDict(
     frozen=True, extra="forbid", strict=True, ser_json_inf_nan="constants"
@@ -572,7 +573,7 @@ def _check_the_endpoint(
         )
     settings: StudyModel = getattr(config, block)
     written = {*settings.features.arguments, *settings.fixed_hyperparameters}
-    # A written value is hashed and recorded; only the signature's default is silent.
+    # A written value is recorded; only the signature's default is silent.
     if "n_jobs" in parameters and "n_jobs" not in written:
         default = parameters["n_jobs"].default
         if default != 1:
@@ -606,6 +607,30 @@ def _check_callables(config: StudyConfig) -> None:
                     "check one fit while its trials run another."
                 )
         _check_the_endpoint(config, block, field, path, endpoint)
+
+
+def resolve_study(config: StudyConfig) -> dict[str, Any]:
+    """Resolve a study: what it runs, as ``config/resolved_study.json`` records it.
+
+    ``search.n_trials`` is left out, so a study is extended by raising it. Horizon
+    weights are normalized to sum to 1.
+
+    Args:
+        config: The validated study.
+
+    Returns:
+        dict[str, Any]: JSON-serializable: ``study``, the study with its defaults, and
+            ``objective``, the normalized horizon weights and the averaging rule.
+    """
+    weights = config.objective.horizon_weights
+    total = sum(weights.values())
+    return {
+        "study": config.model_dump(mode="json", exclude={"search": {"n_trials"}}),
+        "objective": {
+            "horizon_weights": {key: weight / total for key, weight in weights.items()},
+            "averaging": "each_origin_once",
+        },
+    }
 
 
 def _anchored(location: Any, folder: Path) -> Any:

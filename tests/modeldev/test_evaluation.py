@@ -19,7 +19,6 @@ from modeldev.evaluation import (
     evaluate_configuration,
     prepare_study,
 )
-from modeldev.resolved_study import ResolvedStudy, resolve_study
 from modeldev.study_config import StudyConfig
 
 LoadVariant = Callable[[dict[str, Any]], StudyConfig]
@@ -33,19 +32,6 @@ _WEIGHTED_3_TO_1 = {"objective.horizon_weights": {"horizon_1": 3.0, "horizon_2":
 def _origins(prepared: PreparedStudy, window: str) -> list[pd.Timestamp]:
     """A window's origins, ascending."""
     return sorted(pd.Timestamp(pair["origin"]) for pair in prepared.pairs[window])
-
-
-def _prepare(
-    config: StudyConfig, resolved: ResolvedStudy, study_data: Any
-) -> PreparedStudy:
-    """Prepare ``config`` on the shared data."""
-    return prepare_study(
-        config,
-        resolved,
-        study_data.panel,
-        study_data.calendar,
-        study_data.additional_exog,
-    )
 
 
 def _with_model(callable_name: str) -> dict[str, Any]:
@@ -112,42 +98,14 @@ def test_the_shared_data_prepares_with_what_the_tests_rely_on(
     assert "weeks_in_month" in prepared.config.model.features.exog_features
 
 
-def test_a_resolved_study_of_another_config_is_refused(
-    load_variant: LoadVariant, study_data: Any
-) -> None:
-    """Train's settings would come from a study other than the one run."""
-    other = resolve_study(load_variant({"objective.metric": "wrmae_per_series"}))
-
-    with pytest.raises(ValueError, match=r"resolved\.content\['study'\] is not"):
-        _prepare(load_variant({}), other, study_data)
-
-
-def test_a_config_differing_only_in_n_trials_prepares(
-    load_variant: LoadVariant, study_data: Any
-) -> None:
-    """A study extended with more trials is the same study."""
-    resolved = resolve_study(load_variant({}))
-
-    _prepare(load_variant({"search.n_trials": 5}), resolved, study_data)
-
-
-def test_a_config_holding_nan_prepares_against_its_own_resolved_study(
-    load_variant: LoadVariant, study_data: Any
-) -> None:
-    """Two dumps holding NaN are never equal under ``==``."""
-    edits = {"model.features.lags": [1, float("nan")]}
-    resolved = resolve_study(load_variant(edits))
-
-    _prepare(load_variant(edits), resolved, study_data)
-
-
-def test_editing_the_config_or_resolved_study_after_preparing_changes_nothing(
+def test_editing_the_config_after_preparing_changes_nothing(
     load_variant: LoadVariant, study_data: Any
 ) -> None:
     """The prepared study must run what was prepared, whatever its caller does next."""
     config = load_variant(_with_model("recording_fit_predict"))
-    resolved = resolve_study(config)
-    prepared = _prepare(config, resolved, study_data)
+    prepared = prepare_study(
+        config, study_data.panel, study_data.calendar, study_data.additional_exog
+    )
 
     def _run() -> tuple[list[int], float]:
         objective = evaluate_configuration(
@@ -157,7 +115,7 @@ def test_editing_the_config_or_resolved_study_after_preparing_changes_nothing(
 
     before = _run()
     config.model.features.model_extra["lags"].append(9)
-    resolved.content["objective"]["horizon_weights"]["horizon_2"] = 0.0
+    config.objective.horizon_weights["horizon_2"] = 0.0
 
     assert _run() == before
 

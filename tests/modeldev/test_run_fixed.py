@@ -1,4 +1,3 @@
-import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -13,18 +12,14 @@ LocalStudy = Callable[[dict[str, Any]], Path]
 PrepareVariant = Callable[..., PreparedStudy]
 
 
-def test_a_fixed_run_records_each_window_under_one_key(
+def test_a_fixed_run_records_each_window_as_a_record_call_scores_it(
     study_root: Path, local_study: LocalStudy, prepare_variant: PrepareVariant
 ) -> None:
-    """Both records are one study's, scored as an in-memory record call scores."""
+    """Each window gets a finished record, scored as an in-memory record call scores."""
     study_file = local_study({"search": None})
 
     study_dir = run_fixed(study_file)
 
-    manifests = [
-        json.loads((study_dir / folder / "manifest.json").read_text())
-        for folder in ("validation", "sealed_test")
-    ]
     in_memory = evaluate_configuration(
         prepare_variant({"search": None}),
         sampled={},
@@ -37,7 +32,8 @@ def test_a_fixed_run_records_each_window_under_one_key(
         for text in (str(study_file), "validation recorded", "test recorded")
     ]
     assert study_dir.parent == study_root / "local_outputs" / "dev" / "modeldev"
-    assert manifests[0]["comparable_group"] == manifests[1]["comparable_group"]
+    for folder in ("validation", "sealed_test"):
+        assert (study_dir / folder / "manifest.json").exists()
     pd.testing.assert_frame_equal(
         pd.read_parquet(study_dir / "validation" / "summary_metrics.parquet"),
         in_memory.scores.summary_metrics,

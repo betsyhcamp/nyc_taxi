@@ -13,7 +13,6 @@ import yaml
 
 from fcstnyctaxi.lib.utils import get_project_root_dir
 from modeldev.evaluation import PreparedStudy, prepare_study
-from modeldev.resolved_study import resolve_study
 from modeldev.study_config import GROUP_PROTOCOL_KEYS, StudyConfig, load_study_config
 
 # reference_metrics is left to its default, which a test of the defaulted overlap needs.
@@ -309,7 +308,7 @@ def prepare_variant(
             "calendar": study_data.calendar,
             "additional_exog": study_data.additional_exog,
         } | frames
-        return prepare_study(config, resolve_study(config), **inputs)
+        return prepare_study(config, **inputs)
 
     return _prepare
 

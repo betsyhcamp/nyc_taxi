@@ -1,6 +1,5 @@
 """Prepare a study's inputs once, then backtest configurations against them."""
 
-import copy
 import dataclasses
 import functools
 import inspect
@@ -41,8 +40,7 @@ from modeldev._train import (
     merge_configs,
     trim_to_allowlist,
 )
-from modeldev.resolved_study import ResolvedStudy, canonical_json, study_content
-from modeldev.study_config import BLOCKS, StudyConfig, StudyModel
+from modeldev.study_config import BLOCKS, StudyConfig, StudyModel, resolve_study
 
 # What the study's code reads off the calendar: the backtest and evaluate read ds,
 # fiscal_year_month and origin_month_fraction_elapsed; enumerate_origins all five.
@@ -98,15 +96,6 @@ class Evaluation:
     # forecast_origin_date, horizon, predicted_fiscal_year_month, value,
     # weeks_actualized, weeks_in_month
     per_origin: pd.DataFrame
-
-
-def _require_the_resolved_pair(config: StudyConfig, study: dict[str, Any]) -> None:
-    """Canonical JSON, as the hash: ``==`` on two dumps fails for equal ``NaN``s."""
-    if canonical_json(study) != canonical_json(study_content(config)):
-        raise ValueError(
-            "resolved.content['study'] is not this study config's: resolve the "
-            "config being prepared."
-        )
 
 
 def _named_features(config: StudyConfig) -> list[str]:
@@ -302,7 +291,6 @@ def _fold_selections(
 
 def prepare_study(
     config: StudyConfig,
-    resolved: ResolvedStudy,
     panel: pd.DataFrame,
     calendar: pd.DataFrame,
     additional_exog: pd.DataFrame | None,
@@ -311,33 +299,27 @@ def prepare_study(
     first fit: its windows, origins and fold selections. Then preflight the model,
     and backtest the benchmark on each window.
 
-    ``resolved`` must be this config's, so what runs is what was hashed.
-
     Args:
         config: The validated study.
-        resolved: ``resolve_study`` of ``config``.
         panel: The weekly panel, ``unique_id``, ``ds`` and ``y`` at least.
         calendar: The fiscal calendar, holding the five columns the code reads
             and every calendar feature either block names.
         additional_exog: The additional exogenous file, or None.
 
     Raises:
-        ValueError: If ``resolved`` is another config's; if a named feature is a
-            column of no input or of both; on a missing input column; if a window's
-            months cannot be derived or its origins built; if validation does not end
-            before test begins; if the panel starts after validation's earliest
-            origin; if the protocol's backtest blocks hold a key the backtest
-            config would discard; if ``fold_artifacts`` names a date that is no origin;
-            if the model fails its preflight (``run_preflight``); or if the
-            benchmark's backtest fails.
+        ValueError: If a named feature is a column of no input or of both; on a
+            missing input column; if a window's months cannot be derived or its
+            origins built; if validation does not end before test begins; if the
+            panel starts after validation's earliest origin; if the protocol's
+            backtest blocks hold a key the backtest config would discard; if
+            ``fold_artifacts`` names a date that is no origin; if the model fails its
+            preflight (``run_preflight``); or if the benchmark's backtest fails.
 
     Returns:
         PreparedStudy: The trimmed inputs and the study's fixed choices.
     """
-    # Copies, so a caller editing either later cannot change what the study runs.
+    # A copy, so a caller editing the config later cannot change what the study runs.
     config = config.model_copy(deep=True)
-    content = copy.deepcopy(resolved.content)
-    _require_the_resolved_pair(config, content["study"])
     _require_features_present(config, calendar, additional_exog)
     panel, calendar, additional_exog = _trimmed_inputs(
         config, panel, calendar, additional_exog
@@ -401,7 +383,7 @@ def prepare_study(
         backtest_layer=backtest_layer,
         tiering=config.tiering,
         weighting=config.weighting,
-        horizon_weights=content["objective"]["horizon_weights"],
+        horizon_weights=resolve_study(config)["objective"]["horizon_weights"],
         panel=panel,
         calendar=calendar,
         additional_exog=additional_exog,

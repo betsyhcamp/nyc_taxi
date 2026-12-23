@@ -14,6 +14,7 @@ from modeldev.study_config import (
     GridSamplerSettings,
     StudyConfig,
     load_study_config,
+    resolve_study,
 )
 
 LoadVariant = Callable[[dict[str, Any]], StudyConfig]
@@ -792,7 +793,7 @@ def test_a_thread_count_defaulting_above_1_is_refused_unless_fixed_at_1(
 
 
 def test_a_written_thread_count_above_1_loads(load_variant: LoadVariant) -> None:
-    """A written value is in the file, hashed and recorded, so nothing is silent."""
+    """A written value is in the file and recorded, so nothing is silent."""
     config = load_variant({"model.fixed_hyperparameters.n_jobs": 4})
 
     assert config.model.fixed_hyperparameters["n_jobs"] == 4
@@ -807,3 +808,35 @@ def test_a_thread_count_among_the_feature_arguments_loads_as_written(
     )
 
     assert config.model.features.arguments["n_jobs"] == 2
+
+
+# ================================================
+# The resolved study
+# ================================================
+
+
+def test_the_resolved_study_leaves_out_n_trials(load_variant: LoadVariant) -> None:
+    """Extending a study raises n_trials, and PR 4's resume must find it unchanged."""
+    assert resolve_study(load_variant({"search.n_trials": 50})) == resolve_study(
+        load_variant({})
+    )
+
+
+@pytest.mark.parametrize(
+    ("dotted", "edits"),
+    [
+        ("model.features.lags", {}),
+        (
+            "model.fixed_hyperparameters.alpha",
+            {"search.space": {"depth": {"type": "int", "low": 1, "high": 8}}},
+        ),
+    ],
+    ids=["feature_argument", "fixed_hyperparameter"],
+)
+def test_the_resolved_study_tells_infinity_from_null(
+    load_variant: LoadVariant, dotted: str, edits: dict[str, Any]
+) -> None:
+    """JSON dumps both as null by default, which would let one resume as the other."""
+    assert resolve_study(load_variant(edits | {dotted: float("inf")})) != resolve_study(
+        load_variant(edits | {dotted: None})
+    )
