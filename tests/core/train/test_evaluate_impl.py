@@ -638,19 +638,22 @@ def test_the_staged_modeling_yaml_revalidates_to_what_was_written(
 
 def _base(
     challenger_ms: pd.DataFrame,
-    benchmark_ms: pd.DataFrame,
+    benchmark_ms: pd.DataFrame | None,
     calendar_df: pd.DataFrame,
     modeling: TrainModelingConfig,
     *,
     benchmark_model: str | None = None,
     **overrides: object,
 ) -> pd.DataFrame:
-    """_build_base_frame on the fixture, any argument replaceable by name."""
+    """_build_base_frame on the fixture, with no benchmark when ``benchmark_ms`` is
+    None, any argument replaceable by name."""
     if benchmark_model is None:
         benchmark_model = modeling.model_roles.benchmark
     kwargs: dict[str, object] = {
         "challenger_ms": challenger_ms,
-        "benchmark": Benchmark(monthly_series=benchmark_ms, model=benchmark_model),
+        "benchmark": None
+        if benchmark_ms is None
+        else Benchmark(monthly_series=benchmark_ms, model=benchmark_model),
         "calendar_df": calendar_df,
         "challenger_model": modeling.model_roles.challenger,
         "tier_labels": tuple(modeling.tiering.tier_labels),
@@ -804,18 +807,20 @@ def test_a_calendar_mapping_one_week_to_two_months_raises(
         _base(challenger_ms, benchmark_ms, fanned, modeling)
 
 
+@pytest.mark.parametrize("benchmarked", [True, False], ids=["beside", "alone"])
 def test_an_origin_absent_from_the_calendar_raises(
     challenger_ms: pd.DataFrame,
     benchmark_ms: pd.DataFrame,
     calendar_df: pd.DataFrame,
     modeling: TrainModelingConfig,
+    benchmarked: bool,
 ) -> None:
     """derive_horizon_label emits horizon_nan on a null rather than raising."""
     origin = challenger_ms["forecast_origin_date"].iloc[0]
     trimmed = calendar_df[calendar_df["ds"] != origin.as_unit("us")]
 
     with pytest.raises(ValueError, match="absent from the calendar"):
-        _base(challenger_ms, benchmark_ms, trimmed, modeling)
+        _base(challenger_ms, benchmark_ms if benchmarked else None, trimmed, modeling)
 
 
 def test_the_sidecars_origin_fraction_is_ignored_in_favor_of_the_calendar(
@@ -940,19 +945,21 @@ def test_a_shared_input_nulled_on_both_sides_raises(
         )
 
 
+@pytest.mark.parametrize("benchmarked", [True, False], ids=["beside", "alone"])
 def test_a_tier_outside_the_configured_vocabulary_raises(
     challenger_ms: pd.DataFrame,
     benchmark_ms: pd.DataFrame,
     calendar_df: pd.DataFrame,
     modeling: TrainModelingConfig,
+    benchmarked: bool,
 ) -> None:
     """Coercion nulls an unknown label, which then vanishes from every tier slice
-    while still counting in global."""
+    while still counting in global; alone, the tiers come from the challenger."""
     relabeled = challenger_ms.assign(tier=challenger_ms["tier"].astype(str))
     relabeled.loc[relabeled.index[0], "tier"] = "enormous"
 
     with pytest.raises(ValueError, match="not a prefix"):
-        _base(relabeled, benchmark_ms, calendar_df, modeling)
+        _base(relabeled, benchmark_ms if benchmarked else None, calendar_df, modeling)
 
 
 def test_a_tier_set_that_skips_a_configured_label_raises(
@@ -1450,21 +1457,6 @@ def test_tier_survives_the_derivations_as_an_ordered_categorical(
 # ================================================
 
 
-def _alone(
-    challenger_ms: pd.DataFrame,
-    calendar_df: pd.DataFrame,
-    modeling: TrainModelingConfig,
-) -> pd.DataFrame:
-    """_build_base_frame on the challenger alone, as a study without a benchmark."""
-    return _build_base_frame(
-        challenger_ms=challenger_ms,
-        benchmark=None,
-        calendar_df=calendar_df,
-        challenger_model=modeling.model_roles.challenger,
-        tier_labels=tuple(modeling.tiering.tier_labels),
-    )
-
-
 @pytest.mark.parametrize(
     ("metric_names", "benchmarked", "message"),
     [
@@ -1505,12 +1497,14 @@ def _refuse(*args: object, **kwargs: object) -> float:
     raise AssertionError("a metric outside metric_names was computed")
 
 
+@pytest.mark.parametrize("benchmarked", [True, False], ids=["beside", "alone"])
 def test_a_metric_outside_the_list_is_never_computed(
     challenger_ms: pd.DataFrame,
     benchmark_ms: pd.DataFrame,
     calendar_df: pd.DataFrame,
     modeling: TrainModelingConfig,
     monkeypatch: pytest.MonkeyPatch,
+    benchmarked: bool,
 ) -> None:
     """Computing every metric and filtering would cost each trial full scoring."""
     for registry in (RELATIVE_METRIC_FNS, ABSOLUTE_METRIC_FNS):
@@ -1526,7 +1520,9 @@ def test_a_metric_outside_the_list_is_never_computed(
         metric_names=("wape",),
         benchmark=Benchmark(
             monthly_series=benchmark_ms, model=modeling.model_roles.benchmark
-        ),
+        )
+        if benchmarked
+        else None,
     )
 
     assert set(outputs.fold_metrics["metric"]) == {"wape"}
@@ -1576,7 +1572,7 @@ def test_without_a_benchmark_a_duplicated_key_raises(
     doubled = pd.concat([challenger_ms, challenger_ms.iloc[[0]]], ignore_index=True)
 
     with pytest.raises(ValueError, match="repeat an origin, month and series"):
-        _alone(doubled, calendar_df, modeling)
+        _base(doubled, None, calendar_df, modeling)
 
 
 @pytest.mark.parametrize(
@@ -1590,33 +1586,7 @@ def test_without_a_benchmark_a_null_input_raises(
 ) -> None:
     """The fold reductions would read it as zero, with no benchmark beside it."""
     with pytest.raises(ValueError, match=f"null '{column}"):
-        _alone(_changed(challenger_ms, column, np.nan), calendar_df, modeling)
-
-
-def test_without_a_benchmark_an_origin_absent_from_the_calendar_raises(
-    challenger_ms: pd.DataFrame,
-    calendar_df: pd.DataFrame,
-    modeling: TrainModelingConfig,
-) -> None:
-    """derive_horizon_label emits horizon_nan on a null rather than raising."""
-    origin = challenger_ms["forecast_origin_date"].iloc[0]
-    trimmed = calendar_df[calendar_df["ds"] != origin.as_unit("us")]
-
-    with pytest.raises(ValueError, match="absent from the calendar"):
-        _alone(challenger_ms, trimmed, modeling)
-
-
-def test_without_a_benchmark_a_tier_outside_the_vocabulary_raises(
-    challenger_ms: pd.DataFrame,
-    calendar_df: pd.DataFrame,
-    modeling: TrainModelingConfig,
-) -> None:
-    """The tiers come from the challenger alone, and still must be a prefix."""
-    relabeled = challenger_ms.assign(tier=challenger_ms["tier"].astype(str))
-    relabeled.loc[relabeled.index[0], "tier"] = "enormous"
-
-    with pytest.raises(ValueError, match="not a prefix"):
-        _alone(relabeled, calendar_df, modeling)
+        _base(_changed(challenger_ms, column, np.nan), None, calendar_df, modeling)
 
 
 # ================================================

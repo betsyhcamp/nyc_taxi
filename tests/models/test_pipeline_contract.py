@@ -91,6 +91,13 @@ def test_the_wrapper_hands_every_fit_tunable_to_the_fit(
     assert sentinels
     assert {name: received.get(name) for name in sentinels} == sentinels
 
+    # A tunable the wrapper sets itself would run unrecorded by any config.
+    received.clear()
+    with pytest.raises(_Recorded):
+        wrapper(train_df, 1, "W-SUN")
+
+    assert received.keys() & sentinels.keys() == set()
+
 
 @pytest.mark.parametrize(("model", "wrapper_path", "fit_path"), _MODELS, ids=_IDS)
 def test_a_misspelled_hyperparameter_raises_through_the_fit_and_predict_callable(
@@ -105,7 +112,8 @@ def test_a_misspelled_hyperparameter_raises_through_the_fit_and_predict_callable
 def test_every_model_endpoint_declares_no_var_keyword(
     model: str, wrapper_path: str, fit_path: str | None
 ) -> None:
-    """The endpoint is where hyperparameters land, so a **kwargs there drops a typo."""
+    """The endpoint is where hyperparameters land, so a **kwargs there drops a typo;
+    modeldev refuses to load a study naming a loose endpoint."""
     endpoint = dynamic_import(fit_path if fit_path is not None else wrapper_path)
     kinds = {
         parameter.kind for parameter in inspect.signature(endpoint).parameters.values()
