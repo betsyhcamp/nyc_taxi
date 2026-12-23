@@ -12,7 +12,6 @@ import pytest
 import yaml
 
 from fcstnyctaxi.lib.utils import get_project_root_dir
-from modeldev import study_config
 from modeldev.evaluation import PreparedStudy, prepare_study
 from modeldev.resolved_study import resolve_study
 from modeldev.study_config import GROUP_PROTOCOL_KEYS, StudyConfig, load_study_config
@@ -152,17 +151,7 @@ def study_file_yaml() -> str:
 
 
 @pytest.fixture
-def stand_in_homes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The stand-ins' module among the callable homes."""
-    monkeypatch.setattr(
-        study_config,
-        "CALLABLE_HOMES",
-        (*study_config.CALLABLE_HOMES, "stand_in_models"),
-    )
-
-
-@pytest.fixture
-def load_study_text(tmp_path: Path, stand_in_homes: None) -> Callable[..., StudyConfig]:
+def load_study_text(tmp_path: Path) -> Callable[..., StudyConfig]:
     """Write a study file and its group protocol side by side, and load the study."""
 
     def _load(
@@ -327,7 +316,7 @@ def prepare_variant(
 
 @pytest.fixture
 def local_study(
-    tmp_path: Path, study_data: StudyData, stand_in_homes: None
+    tmp_path: Path, study_data: StudyData
 ) -> Callable[[dict[str, Any]], Path]:
     """The shared study written beside its data as Parquet, edited as ``load_variant``
     edits. An uncompressed panel makes a re-dump's hash differ from the file's."""

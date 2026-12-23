@@ -7,6 +7,7 @@ from typing import Any
 
 import pandas as pd
 import stand_in_models
+import stand_in_wrapper
 
 from fcstnyctaxi.models import naive
 from modeldev._train import require_git_hash
@@ -34,8 +35,12 @@ def test_a_study_directory_reads_back_as_the_config_code_and_inputs_it_ran(
 ) -> None:
     """A replay starts from these files, so each must be what the study ran."""
     (study_root / "tracked.txt").write_text("edited\n")
+    # The wrapper and its fit in two modules, the benchmark in a third.
     study_file = local_study(
-        {"benchmark.fit_predict_callable": "fcstnyctaxi.models.naive.naive_weekly"}
+        {
+            "model.fit_predict_callable": "stand_in_wrapper.other_module_fit_predict",
+            "benchmark.fit_predict_callable": "fcstnyctaxi.models.naive.naive_weekly",
+        }
     )
     config = load_study_config(study_file)
     resolved = resolve_study(config)
@@ -50,6 +55,7 @@ def test_a_study_directory_reads_back_as_the_config_code_and_inputs_it_ran(
     copies = {
         config_dir / "study.yaml": study_file,
         config_dir / "group_protocol.yaml": tmp_path / "group_protocol.yaml",
+        code / "stand_in_wrapper.py": Path(stand_in_wrapper.__file__),
         code / "stand_in_models.py": Path(stand_in_models.__file__),
         code / "fcstnyctaxi.models.naive.py": Path(naive.__file__),
         **{code / name: study_root / name for name in _DEPENDENCY_FILES},
@@ -81,6 +87,35 @@ def test_a_study_directory_reads_back_as_the_config_code_and_inputs_it_ran(
     }
     for filename, frame in snapshots.items():
         pd.testing.assert_frame_equal(pd.read_parquet(inputs / filename), frame)
+
+
+def test_the_code_record_copies_the_module_of_each_callable_a_study_runs(
+    study_root: Path, local_study: LocalStudy
+) -> None:
+    """A replay lacks any module left out; each path here names a module alone."""
+    study_file = local_study(
+        {
+            "model.fit_predict_callable": "fcstnyctaxi.models.naive.naive_weekly",
+            "model.fit_callable": None,
+            "model.save_callable": (
+                "fcstnyctaxi.models.xgboost_weekly.xgboost_weekly_save"
+            ),
+            "benchmark.fit_predict_callable": (
+                "stand_in_wrapper.other_module_fit_predict"
+            ),
+            "benchmark.fit_callable": "stand_in_models.delegating_fit",
+        }
+    )
+    config = load_study_config(study_file)
+
+    study_dir = create_study_directory(study_file, config, resolve_study(config))
+
+    assert {path.name for path in (study_dir / "code").glob("*.py")} == {
+        "fcstnyctaxi.models.naive.py",
+        "fcstnyctaxi.models.xgboost_weekly.py",
+        "stand_in_wrapper.py",
+        "stand_in_models.py",
+    }
 
 
 def test_a_clean_tree_writes_no_patch(

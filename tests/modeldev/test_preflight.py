@@ -160,16 +160,6 @@ def test_a_wrapper_never_calling_its_declared_fit_is_refused(
         prepare_variant(_with_wrapper("fit_skipping_fit_predict"))
 
 
-def test_a_declared_fit_named_like_the_fit_the_wrapper_calls_is_refused(
-    prepare_variant: PrepareVariant,
-) -> None:
-    """The preflight would check the declared fit while trials run the wrapper's own."""
-    with pytest.raises(
-        ValueError, match="does not bind 'delegating_fit' to model.fit_callable"
-    ):
-        prepare_variant({"model.fit_callable": "stand_in_models.namesake_fit"})
-
-
 def test_a_model_with_no_declared_fit_passes_without_a_recorder(
     prepare_variant: PrepareVariant,
 ) -> None:

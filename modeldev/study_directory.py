@@ -16,7 +16,7 @@ import pandas as pd
 from modeldev._train import get_project_root_dir, mint_run_id, require_git_hash
 from modeldev.evaluation import PreparedStudy
 from modeldev.resolved_study import ResolvedStudy
-from modeldev.study_config import BLOCKS, StudyConfig, _declared_callables
+from modeldev.study_config import StudyConfig
 
 STUDIES_FOLDER = Path("local_outputs/dev/modeldev")
 """Where studies are written, under the repo root."""
@@ -31,8 +31,9 @@ _SNAPSHOTS = {
 
 
 def _write_code(code: Path, root: Path, config: StudyConfig) -> None:
-    """The commit, the uncommitted diff, each declared callable's module and the
-    dependency files; git ignores untracked files, so the module copies record them."""
+    """The commit, the uncommitted diff, the modules of the callables a study runs and
+    the dependency files; git ignores untracked files, so the module copies record
+    them. No benchmark model is saved, so its save callable is left out."""
     code.mkdir()
     git_hash = require_git_hash(root)
     (code / "git_hash.txt").write_text(f"{git_hash}\n")
@@ -41,12 +42,15 @@ def _write_code(code: Path, root: Path, config: StudyConfig) -> None:
             ["git", "diff", "HEAD"], cwd=root, capture_output=True, check=True
         )
         (code / "diff.patch").write_bytes(diff.stdout)
-    modules = {
-        path.rsplit(".", 1)[0]
-        for block in BLOCKS
-        for path in _declared_callables(config, block).values()
-    }
-    # Named by dotted module, since two homes may hold one file name.
+    paths = (
+        config.model.fit_predict_callable,
+        config.model.fit_callable,
+        config.model.save_callable,
+        config.benchmark.fit_predict_callable,
+        config.benchmark.fit_callable,
+    )
+    modules = {path.rsplit(".", 1)[0] for path in paths if path is not None}
+    # Named by dotted module, since two packages may hold one file name.
     for module in sorted(modules):
         source = inspect.getsourcefile(importlib.import_module(module))
         shutil.copyfile(source, code / f"{module}.py")

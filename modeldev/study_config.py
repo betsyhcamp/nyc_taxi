@@ -5,6 +5,7 @@ import inspect
 import itertools
 import math
 import re
+import sys
 from collections.abc import Mapping
 from datetime import date
 from pathlib import Path
@@ -24,17 +25,12 @@ from yaml.representer import SafeRepresenter
 from modeldev._train import (
     METRIC_NAMES,
     PANEL_REQUIRED_COLUMNS,
-    TRAIN_MODELS_HOME,
     EvaluationPeriods,
     StorageSettings,
     Tiering,
     Weighting,
     _load_config_file,
 )
-
-CALLABLE_HOMES: tuple[str, ...] = (TRAIN_MODELS_HOME, "experimental_models.pipeline")
-"""The packages holding callables on the pipeline contract. Location is the only signal
-a check can read, since nothing in a callable reveals its contract."""
 
 # Strict here as well as at load, for direct construction; only the strict load call
 # reaches the nested EvaluationPeriods, a lax Train class. ser_json_inf_nan keeps the
@@ -47,10 +43,6 @@ _URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 _GCS_URI = re.compile(r"^gs://[^/]+/.+")
 # What tsbricks and the wrapper pass a callable; never a hyperparameter.
 _DATA_PARAMETERS = frozenset({"train_df", "horizon", "exog_df", "future_x_df"})
-_KEYWORD_KINDS = (
-    inspect.Parameter.POSITIONAL_OR_KEYWORD,
-    inspect.Parameter.KEYWORD_ONLY,
-)
 # Names refused from search.space, each with its reason.
 _UNSEARCHABLE = {
     "n_jobs": "set it in model.fixed_hyperparameters",
@@ -437,6 +429,14 @@ class StudyConfig(BaseModel):
     def _each_name_in_one_place(self) -> "StudyConfig":
         for block in BLOCKS:
             places = _hyperparameter_places(self, block)
+            for place, names in places.items():
+                # tsbricks replaces a configured future_x_df with the exogenous
+                # frame whenever there is one (runner/model_invocation.py).
+                if "future_x_df" in names:
+                    raise ValueError(
+                        f"{place} names future_x_df, the exogenous frame tsbricks "
+                        "passes in place of any written value; remove it."
+                    )
             for first, second in itertools.combinations(places, 2):
                 shared = sorted(set(places[first]) & set(places[second]))
                 if shared:
@@ -562,80 +562,16 @@ def _refuse_numeric_text(value: Any, path: str) -> None:
         raise _numeric_text_error(path, value)
 
 
-def _require_a_home(field: str, dotted_path: str) -> None:
-    """Refuse a callable whose module is outside every home, compared as text so a
-    refused module never runs."""
-    module = dotted_path.split(".")[:-1]
-    if not any(
-        module[: len(home.split("."))] == home.split(".") for home in CALLABLE_HOMES
-    ):
-        raise ValueError(
-            f"{field} {dotted_path!r} is outside {list(CALLABLE_HOMES)}, the homes of "
-            "callables on the pipeline contract in src/fcstnyctaxi/models/__init__.py."
-        )
-
-
-def _resolve(field: str, dotted_path: str) -> Any:
-    """Import a callable; ``_require_a_home`` has refused a path without a dot."""
-    try:
-        resolved = dynamic_import(dotted_path)
-    except (ModuleNotFoundError, AttributeError) as error:
-        raise ValueError(f"{field} {dotted_path!r} does not resolve: {error}") from None
-    if not callable(resolved):
-        raise ValueError(
-            f"{field} {dotted_path!r} is not callable: it is a "
-            f"{type(resolved).__name__}. Name a function on the pipeline contract."
-        )
-    return resolved
-
-
-def _takes_var_keyword(parameters: Mapping[str, inspect.Parameter]) -> bool:
-    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
-
-
-def _check_the_hyperparameters_reach(
-    config: StudyConfig,
-    block: str,
-    field: str,
-    dotted_path: str,
-    parameters: Mapping[str, inspect.Parameter],
-) -> None:
-    """Each hyperparameter must be a named parameter unless the callable takes
-    ``**kwargs``, and each required parameter must be supplied."""
-    places = _hyperparameter_places(config, block)
-    keywords = {name: p for name, p in parameters.items() if p.kind in _KEYWORD_KINDS}
-    named = set(keywords) - _DATA_PARAMETERS
-    if not _takes_var_keyword(parameters):
-        for place, names in places.items():
-            unknown = sorted(set(names) - named)
-            if unknown:
-                raise ValueError(
-                    f"{place} names {unknown}, which {field} {dotted_path!r} does not "
-                    f"take; it takes {sorted(named)}."
-                )
-    required = {
-        name for name in named if keywords[name].default is inspect.Parameter.empty
-    }
-    missing = sorted(required.difference(*places.values()))
-    if missing:
-        raise ValueError(
-            f"{field} {dotted_path!r} requires {missing}, which the study does not "
-            f"supply; set them in {block}.fixed_hyperparameters."
-        )
-
-
 def _check_the_endpoint(
     config: StudyConfig, block: str, field: str, dotted_path: str, endpoint: Any
 ) -> None:
-    """The endpoint must be strict and take the hyperparameters, and an unwritten
-    thread count must default to 1."""
+    """The endpoint must be strict, and an unwritten n_jobs must default to 1."""
     parameters = inspect.signature(endpoint).parameters
-    if _takes_var_keyword(parameters):
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
         raise ValueError(
             f"{field} {dotted_path!r} takes **kwargs, which would swallow a misspelled "
             "hyperparameter: declare the fit callable, or make the callable strict."
         )
-    _check_the_hyperparameters_reach(config, block, field, dotted_path, parameters)
     settings: StudyModel = getattr(config, block)
     written = {*settings.features.arguments, *settings.fixed_hyperparameters}
     # A written value is hashed and recorded; only the signature's default is silent.
@@ -648,44 +584,30 @@ def _check_the_endpoint(
             )
 
 
-def _declared_callables(config: StudyConfig, block: str) -> dict[str, str]:
-    """A block's declared callables, keyed by field."""
-    settings: StudyModel = getattr(config, block)
-    fields = {
-        "fit_predict_callable": settings.fit_predict_callable,
-        "fit_callable": settings.fit_callable,
-        "save_callable": settings.save_callable,
-    }
-    return {
-        f"{block}.{name}": path for name, path in fields.items() if path is not None
-    }
-
-
 def _check_callables(config: StudyConfig) -> None:
-    """Every home in both blocks before any import, then each block's endpoint: its
-    fit when one is declared. A declared fit's wrapper is checked too, since tsbricks
-    hands it the hyperparameters first."""
-    declared = {block: _declared_callables(config, block) for block in BLOCKS}
-    for fields in declared.values():
-        for field, path in fields.items():
-            _require_a_home(field, path)
-    for block, fields in declared.items():
-        resolved = {field: _resolve(field, path) for field, path in fields.items()}
-        wrapper = f"{block}.fit_predict_callable"
-        endpoint = (
-            f"{block}.fit_callable" if f"{block}.fit_callable" in fields else wrapper
+    """Check each block's endpoint: its fit when declared, else its fit-and-predict
+    callable. A declared fit must be what its wrapper's module binds to the fit's
+    name, so the endpoint checked is the one the wrapper calls."""
+    for block in BLOCKS:
+        settings: StudyModel = getattr(config, block)
+        wrapper = dynamic_import(settings.fit_predict_callable)
+        field, path, endpoint = (
+            f"{block}.fit_predict_callable",
+            settings.fit_predict_callable,
+            wrapper,
         )
-        _check_the_endpoint(
-            config, block, endpoint, fields[endpoint], resolved[endpoint]
-        )
-        if endpoint != wrapper:
-            _check_the_hyperparameters_reach(
-                config,
-                block,
-                wrapper,
-                fields[wrapper],
-                inspect.signature(resolved[wrapper]).parameters,
-            )
+        if settings.fit_callable is not None:
+            field, path = f"{block}.fit_callable", settings.fit_callable
+            endpoint = dynamic_import(path)
+            module = sys.modules[wrapper.__module__]
+            if getattr(module, endpoint.__name__, None) is not endpoint:
+                raise ValueError(
+                    f"The module of {block}.fit_predict_callable "
+                    f"{settings.fit_predict_callable!r} does not bind "
+                    f"{endpoint.__name__!r} to {field} {path!r}, so the study would "
+                    "check one fit while its trials run another."
+                )
+        _check_the_endpoint(config, block, field, path, endpoint)
 
 
 def _anchored(location: Any, folder: Path) -> Any:
@@ -725,10 +647,12 @@ def load_study_config(path: Path) -> StudyConfig:
         KeyError: If the study file names no ``group_protocol``.
         ValueError: If a file repeats a key, is empty or is not a mapping; if a file
             holds a key that belongs in the other file or in neither; if a value is
-            text that parses as a number; or if a callable is outside
-            ``CALLABLE_HOMES``, does not resolve, or does not take the study's
-            hyperparameters.
+            text that parses as a number; if an endpoint takes ``**kwargs`` or
+            defaults an unwritten ``n_jobs`` to other than 1; or if a wrapper's
+            module does not bind its declared fit.
         ValidationError: If the merged files do not satisfy ``StudyConfig``.
+        ModuleNotFoundError: If a fit-and-predict or fit callable's module is
+            missing; ``AttributeError`` if the module lacks the callable.
 
     Returns:
         StudyConfig: The validated study.

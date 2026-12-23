@@ -13,7 +13,6 @@ from modeldev.study_config import (
     OBJECTIVE_METRICS,
     GridSamplerSettings,
     StudyConfig,
-    _require_a_home,
     load_study_config,
 )
 
@@ -423,7 +422,6 @@ def test_a_local_path_and_no_test_window_are_accepted(
 def test_a_local_path_resolves_from_the_file_naming_it(
     study_file_yaml: str,
     group_protocol_yaml: str,
-    stand_in_homes: None,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -634,17 +632,9 @@ def test_numeric_looking_text_is_refused_with_unquoting_offered_only_if_meant(
 
 
 # ================================================
-# The callable checks: homes, resolving, and the endpoint's signature
+# The callable checks: the endpoint, its thread default and the fit's binding
 # ================================================
 
-# The benchmark's save_callable is refused by the schema, before any callable check.
-_CALLABLE_FIELDS = [
-    "model.fit_predict_callable",
-    "model.fit_callable",
-    "model.save_callable",
-    "benchmark.fit_predict_callable",
-    "benchmark.fit_callable",
-]
 _ZERO_SHOT = {
     "model.fit_predict_callable": "stand_in_models.zero_shot_fit_predict",
     "model.fit_callable": None,
@@ -652,73 +642,6 @@ _ZERO_SHOT = {
     "model.fixed_hyperparameters": {"freq": "W-SUN", "revision": "main"},
     "search.space": {"context_length": {"type": "int", "low": 16, "high": 128}},
 }
-
-
-@pytest.mark.parametrize("home", ["fcstnyctaxi.models", "experimental_models.pipeline"])
-def test_the_homes_check_accepts_a_path_under_each_shipped_home_as_text(
-    home: str,
-) -> None:
-    """Compared as text, so a module that does not exist passes the homes check."""
-    _require_a_home("model.fit_callable", f"{home}.not_a_module.fit")
-
-
-def test_the_shipped_homes_refuse_the_stand_in_models() -> None:
-    """Tests add the stand-ins' module to the homes; the shipped constant must not."""
-    with pytest.raises(ValueError, match="outside"):
-        _require_a_home("model.fit_callable", "stand_in_models.delegating_fit")
-
-
-@pytest.mark.parametrize("field", _CALLABLE_FIELDS)
-@pytest.mark.parametrize(
-    "dotted_path",
-    [
-        "experimental_models.auto_ets.auto_ets_weekly",
-        "fcstnyctaxi.models_old.xgboost_weekly.xgboost_weekly",
-        "not_a_package.not_a_module.fit",
-    ],
-    ids=["development_contract", "look_alike_prefix", "missing_outside_homes"],
-)
-def test_a_callable_outside_every_home_is_refused_before_import(
-    load_variant: LoadVariant, field: str, dotted_path: str
-) -> None:
-    """A missing module refused by the homes check, not an import, proves the order."""
-    with pytest.raises(
-        ValueError, match=re.escape(f"{field} {dotted_path!r} is outside")
-    ) as error:
-        load_variant({field: dotted_path})
-
-    assert "pipeline contract" in str(error.value)
-
-
-@pytest.mark.parametrize("field", _CALLABLE_FIELDS)
-@pytest.mark.parametrize(
-    ("dotted_path", "raised"),
-    [
-        ("experimental_models.pipeline.not_a_module.fit", "No module named"),
-        ("stand_in_models.not_a_callable", "has no attribute"),
-    ],
-    ids=["missing_module", "missing_attribute"],
-)
-def test_a_callable_that_does_not_resolve_is_refused_naming_the_field(
-    load_variant: LoadVariant, field: str, dotted_path: str, raised: str
-) -> None:
-    """dynamic_import's own error reaches the author, under the field that names it."""
-    with pytest.raises(
-        ValueError, match=re.escape(f"{field} {dotted_path!r} does not resolve")
-    ) as error:
-        load_variant({field: dotted_path})
-
-    assert raised in str(error.value)
-
-
-def test_a_callable_path_without_a_dot_is_refused_naming_the_field(
-    load_variant: LoadVariant,
-) -> None:
-    """A path with no module part is under no home, so it never reaches the import."""
-    with pytest.raises(
-        ValueError, match=re.escape("model.save_callable 'stand_in_models'")
-    ):
-        load_variant({"model.save_callable": "stand_in_models"})
 
 
 def test_a_loose_callable_without_a_fit_is_refused(load_variant: LoadVariant) -> None:
@@ -765,17 +688,76 @@ def test_a_benchmark_thread_count_above_1_is_refused_beside_a_model_at_1(
         )
 
 
-def test_a_required_benchmark_parameter_names_the_benchmarks_field(
-    load_variant: LoadVariant,
-) -> None:
-    """The fix goes in the benchmark's block, so the message says so."""
+@pytest.mark.parametrize("block", ["model", "benchmark"])
+def test_a_loose_declared_fit_is_refused(load_variant: LoadVariant, block: str) -> None:
+    """A declared fit is the endpoint, so its **kwargs would swallow a setting."""
     with pytest.raises(
         ValueError,
-        match=re.escape("requires ['freq']")
-        + ".*"
-        + re.escape("set them in benchmark.fixed_hyperparameters"),
+        match=re.escape(
+            f"{block}.fit_callable 'stand_in_models.loose_fit_predict' takes **kwargs"
+        ),
     ):
-        load_variant({"benchmark.fixed_hyperparameters": {}})
+        load_variant(
+            {
+                f"{block}.fit_predict_callable": (
+                    "stand_in_models.delegating_fit_predict"
+                ),
+                # Only its signature is read at load.
+                f"{block}.fit_callable": "stand_in_models.loose_fit_predict",
+            }
+        )
+
+
+_NAMESAKE = "stand_in_models.namesake_fit"
+
+
+@pytest.mark.parametrize(
+    ("block", "wrapper", "fit"),
+    [
+        ("model", "stand_in_models.delegating_fit_predict", _NAMESAKE),
+        ("benchmark", "stand_in_models.delegating_fit_predict", _NAMESAKE),
+        (
+            "model",
+            "stand_in_copy.delegating_fit_predict",
+            "stand_in_models.delegating_fit",
+        ),
+    ],
+    ids=["namesake", "benchmark_namesake", "copied_module"],
+)
+def test_a_declared_fit_its_wrappers_module_does_not_bind_is_refused(
+    load_variant: LoadVariant, block: str, wrapper: str, fit: str
+) -> None:
+    """Trials would run the function the wrapper's module binds, while the study names
+    and checks another."""
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            f"does not bind 'delegating_fit' to {block}.fit_callable {fit!r}"
+        ),
+    ):
+        load_variant(
+            {f"{block}.fit_predict_callable": wrapper, f"{block}.fit_callable": fit}
+        )
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        {"model.features.future_x_df": 1},
+        {"model.fixed_hyperparameters.future_x_df": 1},
+        {"search.space.future_x_df": {"type": "int", "low": 1, "high": 8}},
+        {"benchmark.features.future_x_df": 1},
+        {"benchmark.fixed_hyperparameters.future_x_df": 1},
+    ],
+    ids=["features", "fixed", "searched", "benchmark_features", "benchmark_fixed"],
+)
+def test_future_x_df_written_as_a_setting_is_refused_naming_where(
+    load_variant: LoadVariant, edits: dict[str, Any]
+) -> None:
+    """tsbricks replaces it with the exogenous frame, so the value would be lost."""
+    place = next(iter(edits)).rsplit(".", 1)[0]
+    with pytest.raises(ValidationError, match=re.escape(place) + ".*future_x_df"):
+        load_variant(edits)
 
 
 def test_the_delegating_pair_is_checked_against_its_fit(
@@ -796,49 +778,6 @@ def test_a_zero_shot_callable_with_no_fit_and_no_n_jobs_is_accepted(
     assert set(config.search.space) == {"context_length"}
 
 
-@pytest.mark.parametrize(
-    "edits",
-    [
-        {"model.features.window": 4},
-        {"model.fixed_hyperparameters.gamma": 1.0},
-        {"search.space.gamma": {"type": "float", "low": 0.1, "high": 1.0}},
-        {"benchmark.features.window": 4},
-        {"benchmark.fixed_hyperparameters.gamma": 1.0},
-    ],
-    ids=["features", "fixed", "searched", "benchmark_features", "benchmark_fixed"],
-)
-def test_a_name_the_endpoint_lacks_is_refused(
-    load_variant: LoadVariant, edits: dict[str, Any]
-) -> None:
-    """A misspelled hyperparameter fails at load rather than at the first fit."""
-    place = next(iter(edits)).rsplit(".", 1)[0]
-    with pytest.raises(
-        ValueError, match=re.escape(f"{place} names ['") + ".*does not take"
-    ):
-        load_variant(edits)
-
-
-@pytest.mark.parametrize(
-    "edits",
-    [
-        {"model.fixed_hyperparameters.train_df": 1},
-        {"model.fixed_hyperparameters.exog_df": 1},
-        _ZERO_SHOT | {"model.fixed_hyperparameters.horizon": 1},
-        _ZERO_SHOT | {"model.fixed_hyperparameters.future_x_df": 1},
-    ],
-    ids=["train_df", "exog_df", "horizon", "future_x_df"],
-)
-def test_a_data_parameter_is_refused_as_a_hyperparameter(
-    load_variant: LoadVariant, edits: dict[str, Any]
-) -> None:
-    """The harness passes these itself; a hyperparameter of the same name collides."""
-    name = next(reversed(edits)).rsplit(".", 1)[1]
-    with pytest.raises(
-        ValueError, match=re.escape(f"model.fixed_hyperparameters names ['{name}']")
-    ):
-        load_variant(edits)
-
-
 def test_a_thread_count_defaulting_above_1_is_refused_unless_fixed_at_1(
     load_variant: LoadVariant,
 ) -> None:
@@ -857,63 +796,6 @@ def test_a_written_thread_count_above_1_loads(load_variant: LoadVariant) -> None
     config = load_variant({"model.fixed_hyperparameters.n_jobs": 4})
 
     assert config.model.fixed_hyperparameters["n_jobs"] == 4
-
-
-@pytest.mark.parametrize("field", _CALLABLE_FIELDS)
-def test_a_path_to_something_not_callable_is_refused(
-    load_variant: LoadVariant, field: str
-) -> None:
-    """A module imports cleanly and fails only when the study first calls it."""
-    with pytest.raises(
-        ValueError,
-        match=re.escape(f"{field} 'stand_in_models.pd' is not callable"),
-    ):
-        load_variant({field: "stand_in_models.pd"})
-
-
-def test_a_required_parameter_the_study_does_not_supply_is_refused(
-    load_variant: LoadVariant,
-) -> None:
-    """The fit has no default for freq, so it would fail at its first call."""
-    with pytest.raises(ValueError, match=re.escape("requires ['freq']")):
-        load_variant({"model.fixed_hyperparameters": {"n_jobs": 1}})
-
-
-def test_a_strict_wrapper_of_a_declared_fit_must_take_every_hyperparameter(
-    load_variant: LoadVariant,
-) -> None:
-    """tsbricks hands the wrapper the hyperparameters first; it would refuse lags."""
-    with pytest.raises(
-        ValueError,
-        match=re.escape(
-            "model.features names ['lags'], which model.fit_predict_callable"
-        ),
-    ):
-        load_variant(
-            {"model.fit_predict_callable": "stand_in_models.zero_shot_fit_predict"}
-        )
-
-
-def test_a_benchmarks_strict_wrapper_of_a_declared_fit_must_take_its_names(
-    load_variant: LoadVariant,
-) -> None:
-    """The benchmark's wrapper receives its hyperparameters first, as the model's."""
-    with pytest.raises(
-        ValueError,
-        match=re.escape(
-            "benchmark.fixed_hyperparameters names ['n_jobs'], which "
-            "benchmark.fit_predict_callable"
-        ),
-    ):
-        load_variant(
-            {
-                "benchmark.fit_predict_callable": (
-                    "stand_in_models.zero_shot_fit_predict"
-                ),
-                "benchmark.fit_callable": "stand_in_models.delegating_fit",
-                "benchmark.fixed_hyperparameters.n_jobs": 1,
-            }
-        )
 
 
 def test_a_thread_count_among_the_feature_arguments_loads_as_written(
