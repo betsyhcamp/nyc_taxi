@@ -407,11 +407,16 @@ def test_a_local_path_resolves_from_the_file_naming_it(
     )
 
 
-def test_an_absolute_path_is_used_as_written(
-    load_variant: LoadVariant, tmp_path: Path
+@pytest.mark.parametrize("kind", ["absolute_path", "uri"])
+def test_an_absolute_path_or_a_uri_is_used_as_written(
+    load_variant: LoadVariant, tmp_path: Path, kind: str
 ) -> None:
-    """Only a relative path is rewritten; resolving would collapse this one's ``..``."""
-    written = str(tmp_path / "data" / ".." / "panel.parquet")
+    """Only a plain relative path is rewritten: resolving would collapse an absolute
+    path's ``..``, and anchor a URI under the file's folder."""
+    written = {
+        "absolute_path": str(tmp_path / "data" / ".." / "panel.parquet"),
+        "uri": "s3://bucket/dev/panel.parquet",
+    }[kind]
 
     assert load_variant({"inputs.panel": written}).inputs.panel == written
 
