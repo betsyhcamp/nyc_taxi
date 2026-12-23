@@ -25,70 +25,33 @@ benchmark:
   name: stand_in_benchmark
   fit_predict_callable: stand_in_models.mean_fit_predict
   features: {}
-  fixed_hyperparameters:
-    freq: W-SUN
+  fixed_hyperparameters: {freq: W-SUN}
 
-validation_periods:
-  start_months:
-    - 202501
-    - 202502
-    - 202503
-  n_start_months: 3
-  start_month_step: 1
-  forecast_horizon_months: 2
-test_periods:
-  start_months:
-    - 202505
-  n_start_months: 1
-  start_month_step: 1
-  forecast_horizon_months: 2
+validation_periods: {start_months: [202501, 202502, 202503], n_start_months: 3,
+  start_month_step: 1, forecast_horizon_months: 2}
+test_periods: {start_months: [202505], n_start_months: 1, start_month_step: 1,
+  forecast_horizon_months: 2}
 
 objective:
   metric: wape
-  horizon_weights:
-    horizon_1: 1.0
-    horizon_2: 1.0
+  horizon_weights: {horizon_1: 1.0, horizon_2: 1.0}
 
-data:
-  freq: W-SUN
-  id_col: unique_id
-  date_col: ds
-  target_col: y
-tiering:
-  trailing_weeks: 52
-  tier_labels:
-    - very_low
-    - low
-    - middle
-    - high
-    - very_high
-weighting:
-  trailing_weeks: 26
-  dampening: cbrt
+data: {freq: W-SUN, id_col: unique_id, date_col: ds, target_col: y}
+tiering: {trailing_weeks: 52, tier_labels: [very_low, low, middle, high, very_high]}
+weighting: {trailing_weeks: 26, dampening: cbrt}
 
-cross_validation:
-  mode: explicit
+cross_validation: {mode: explicit}
 evaluation:
   native:
     metrics:
-      definitions:
-        - name: mae
-          callable: tsbricks.blocks.metrics.mae
-          type: simple
+      definitions: [{name: mae, callable: tsbricks.blocks.metrics.mae, type: simple}]
   aggregated:
     metrics:
-      definitions:
-        - name: mae
-          callable: tsbricks.blocks.metrics.mae
-          type: simple
-aggregation:
-  calendar_source: null
-  timestamp_col: ds
-  period_col: fiscal_year_month
-  agg_func: sum
+      definitions: [{name: mae, callable: tsbricks.blocks.metrics.mae, type: simple}]
+aggregation: {calendar_source: null, timestamp_col: ds, period_col: fiscal_year_month,
+  agg_func: sum}
 
-storage:
-  bucket_name: bucket
+storage: {bucket_name: bucket}
 """
 
 _STUDY_FILE_YAML = """\

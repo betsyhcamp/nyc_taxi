@@ -476,25 +476,27 @@ def test_an_origin_subset_reaching_outside_its_window_is_refused(
         )
 
 
-def test_a_model_frequency_other_than_the_datas_is_refused(
-    prepare_variant: PrepareVariant,
-) -> None:
-    """The model would be fit at a frequency the panel does not carry."""
-    with pytest.raises(ValueError, match="model.hyperparameters.freq is 'W-SAT'"):
-        prepare_variant({"model.fixed_hyperparameters.freq": "W-SAT"})
-
-
-def test_a_protocol_frequency_other_than_the_models_is_refused(
-    prepare_variant: PrepareVariant,
-) -> None:
-    """The panel's declared frequency comes from the protocol, not Train's config."""
-    with pytest.raises(
-        ValueError,
-        match=re.escape(
-            "model.hyperparameters.freq is 'W-SUN' but data.freq is 'W-MON'"
+@pytest.mark.parametrize(
+    ("edits", "message"),
+    [
+        (
+            {"model.fixed_hyperparameters.freq": "W-SAT"},
+            "model.hyperparameters.freq is 'W-SAT'",
         ),
-    ):
-        prepare_variant({"data.freq": "W-MON"})
+        (
+            {"data.freq": "W-MON"},
+            "model.hyperparameters.freq is 'W-SUN' but data.freq is 'W-MON'",
+        ),
+    ],
+    ids=["model", "protocol"],
+)
+def test_a_model_frequency_other_than_the_datas_is_refused(
+    prepare_variant: PrepareVariant, edits: dict[str, Any], message: str
+) -> None:
+    """The model would be fit at a frequency the panel does not carry; the panel's
+    comes from the protocol, not Train's config."""
+    with pytest.raises(ValueError, match=re.escape(message)):
+        prepare_variant(edits)
 
 
 def test_a_panel_with_no_history_at_validations_first_origin_is_refused(

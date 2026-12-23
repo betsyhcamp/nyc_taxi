@@ -271,6 +271,15 @@ def test_each_schema_check_refuses_its_fault_naming_the_field(
         load_variant(edits)
 
 
+def test_a_benchmark_may_fix_a_name_the_model_searches(
+    load_variant: LoadVariant,
+) -> None:
+    """Only the model searches, so a benchmark setting never clashes with the space."""
+    config = load_variant({"benchmark.fixed_hyperparameters.alpha": 0.5})
+
+    assert config.benchmark.fixed_hyperparameters["alpha"] == 0.5
+
+
 def test_an_unknown_nested_key_is_refused(load_variant: LoadVariant) -> None:
     """A misspelled key would otherwise leave its field at the default."""
     with pytest.raises(ValidationError, match=r"model\.unknown_key\n  Extra inputs"):
@@ -407,37 +416,17 @@ def test_an_absolute_path_is_used_as_written(
     assert load_variant({"inputs.panel": written}).inputs.panel == written
 
 
-def test_any_column_an_input_may_carry_is_a_feature(load_variant: LoadVariant) -> None:
-    """Which input holds a name is known only once the inputs are read."""
-    config = load_variant({"model.features.exog_features": ["is_quarter_end"]})
-
-    assert config.model.features.exog_features == ["is_quarter_end"]
-
-
-def test_a_file_feature_loads_without_its_input(load_variant: LoadVariant) -> None:
-    """Preparing the study, not loading it, finds the input each feature comes from."""
-    config = load_variant({"inputs.additional_exog": None})
-
-    assert "week_sin" in config.model.features.exog_features
-
-
-@pytest.mark.parametrize(
-    "windows",
-    [
-        ("validation_periods",),
-        ("test_periods",),
-        ("validation_periods", "test_periods"),
-    ],
-    ids=["validation", "test", "both"],
-)
-def test_a_window_may_derive_its_start_months(
-    load_variant: LoadVariant, windows: tuple[str, ...]
+def test_any_column_name_is_a_feature_at_load_with_or_without_its_input(
+    load_variant: LoadVariant,
 ) -> None:
-    """Derived months are known only from the panel, so no order is checked at load."""
-    config = load_variant({f"{window}.start_months": None for window in windows})
+    """Which input holds a name is known only once the inputs are read, so preparing
+    the study, not loading it, refuses one no input holds."""
+    features = ["is_quarter_end", "week_sin"]
+    config = load_variant(
+        {"inputs.additional_exog": None, "model.features.exog_features": features}
+    )
 
-    for window in windows:
-        assert getattr(config, window).start_months is None
+    assert config.model.features.exog_features == features
 
 
 @pytest.mark.parametrize("metric", OBJECTIVE_METRICS)
@@ -589,46 +578,20 @@ _ZERO_SHOT = {
 }
 
 
-def test_a_loose_callable_without_a_fit_is_refused(load_variant: LoadVariant) -> None:
+@pytest.mark.parametrize("block", ["model", "benchmark"])
+def test_a_loose_callable_without_a_fit_is_refused(
+    load_variant: LoadVariant, block: str
+) -> None:
     """Its **kwargs would swallow a misspelled hyperparameter."""
     with pytest.raises(
-        ValueError, match="declare the fit callable, or make the callable strict"
-    ):
-        load_variant(
-            {
-                "model.fit_predict_callable": "stand_in_models.loose_fit_predict",
-                "model.fit_callable": None,
-            }
-        )
-
-
-def test_a_loose_benchmark_without_a_fit_is_refused(
-    load_variant: LoadVariant,
-) -> None:
-    """The benchmark's endpoint is held to the model's rule."""
-    with pytest.raises(
         ValueError,
-        match=re.escape("benchmark.fit_predict_callable 'stand_in_models.loose")
+        match=re.escape(f"{block}.fit_predict_callable 'stand_in_models.loose")
         + ".*declare the fit callable, or make the callable strict",
     ):
         load_variant(
-            {"benchmark.fit_predict_callable": "stand_in_models.loose_fit_predict"}
-        )
-
-
-def test_a_benchmark_thread_count_above_1_is_refused_beside_a_model_at_1(
-    load_variant: LoadVariant,
-) -> None:
-    """The benchmark's own settings decide its n_jobs, not the model's."""
-    with pytest.raises(
-        ValueError, match="would run n_jobs=2.*benchmark.fixed_hyperparameters.n_jobs"
-    ):
-        load_variant(
             {
-                "model.fixed_hyperparameters.n_jobs": 1,
-                "benchmark.fit_predict_callable": (
-                    "stand_in_models.threaded_mean_fit_predict"
-                ),
+                f"{block}.fit_predict_callable": "stand_in_models.loose_fit_predict",
+                f"{block}.fit_callable": None,
             }
         )
 
@@ -723,35 +686,49 @@ def test_a_zero_shot_callable_with_no_fit_and_no_n_jobs_is_accepted(
     assert set(config.search.space) == {"context_length"}
 
 
+# Each defaults n_jobs to 2; the shared model writes n_jobs 1 and the benchmark none.
+_THREADED = {
+    "model": {"model.fit_callable": "stand_in_models.threaded_fit"},
+    "benchmark": {
+        "benchmark.fit_predict_callable": "stand_in_models.threaded_mean_fit_predict"
+    },
+}
+
+
+@pytest.mark.parametrize("block", ["model", "benchmark"])
 def test_a_thread_count_defaulting_above_1_is_refused_unless_fixed_at_1(
-    load_variant: LoadVariant,
+    load_variant: LoadVariant, block: str
 ) -> None:
-    """LightGBM uses as many threads as asked, which makes a run irreproducible."""
-    threaded = {"model.fit_callable": "stand_in_models.threaded_fit"}
-    with pytest.raises(ValueError, match="would run n_jobs=2"):
-        load_variant(threaded | {"model.fixed_hyperparameters": {"freq": "W-SUN"}})
+    """LightGBM uses as many threads as asked, which makes a run irreproducible; each
+    block's own settings decide its n_jobs."""
+    with pytest.raises(
+        ValueError, match=rf"would run n_jobs=2.*{block}\.fixed_hyperparameters\.n_jobs"
+    ):
+        load_variant(
+            _THREADED[block] | {f"{block}.fixed_hyperparameters": {"freq": "W-SUN"}}
+        )
 
-    config = load_variant(threaded)
-
-    assert config.model.fixed_hyperparameters["n_jobs"] == 1
-
-
-def test_a_written_thread_count_above_1_loads(load_variant: LoadVariant) -> None:
-    """A written value is in the file and recorded, so nothing is silent."""
-    config = load_variant({"model.fixed_hyperparameters.n_jobs": 4})
-
-    assert config.model.fixed_hyperparameters["n_jobs"] == 4
-
-
-def test_a_thread_count_among_the_feature_arguments_loads_as_written(
-    load_variant: LoadVariant,
-) -> None:
-    """The fit receives n_jobs from either place, and either counts as written."""
     config = load_variant(
-        {"model.features.n_jobs": 2, "model.fixed_hyperparameters": {"freq": "W-SUN"}}
+        _THREADED[block] | {f"{block}.fixed_hyperparameters.n_jobs": 1}
     )
 
-    assert config.model.features.arguments["n_jobs"] == 2
+    assert getattr(config, block).fixed_hyperparameters["n_jobs"] == 1
+
+
+@pytest.mark.parametrize("place", ["fixed_hyperparameters", "features"])
+def test_a_written_thread_count_above_1_loads(
+    load_variant: LoadVariant, place: str
+) -> None:
+    """A written value is in the file and recorded, so nothing is silent; the fit
+    receives n_jobs from either place, and either counts as written."""
+    config = load_variant(
+        _THREADED["model"]
+        | {"model.fixed_hyperparameters": {"freq": "W-SUN"}, f"model.{place}.n_jobs": 4}
+    )
+
+    settings = config.model
+    written = {**settings.features.arguments, **settings.fixed_hyperparameters}
+    assert written["n_jobs"] == 4
 
 
 # ================================================

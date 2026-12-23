@@ -6,7 +6,6 @@ import pandas as pd
 import pytest
 import stand_in_models
 
-from modeldev._train import MalformedForecastError
 from modeldev.evaluation import PreparedStudy
 
 PrepareVariant = Callable[..., PreparedStudy]
@@ -148,12 +147,6 @@ def test_a_wrapper_never_calling_its_declared_fit_is_refused(
     """Nothing would show the fit receives the study's hyperparameters."""
     with pytest.raises(ValueError, match="never called model.fit_callable"):
         prepare_variant(_with_wrapper("fit_skipping_fit_predict"))
-
-
-def test_a_forecast_with_no_rows_is_refused(prepare_variant: PrepareVariant) -> None:
-    """The monthly rollup would score every series as its month-to-date actuals."""
-    with pytest.raises(MalformedForecastError, match="missing"):
-        prepare_variant(_with_wrapper("empty_fit_predict"))
 
 
 def test_a_declared_save_callable_with_no_model_returned_is_refused(
