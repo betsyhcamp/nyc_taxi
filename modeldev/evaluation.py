@@ -3,11 +3,18 @@
 import copy
 import dataclasses
 import functools
+import inspect
 import math
+import sys
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
 import pandas as pd
+from tsbricks.runner import dynamic_import
 
 from modeldev._train import (
     GLOBAL_TIER,
@@ -24,6 +31,7 @@ from modeldev._train import (
     _check_cross_field,
     _check_no_dropped_keys,
     _deep_merge,
+    _require_written_model,
     compute_backtest_outputs,
     compute_evaluate_outputs,
     derive_start_months,
@@ -321,8 +329,7 @@ def prepare_study(
             origin; if the protocol's backtest blocks hold a key the backtest
             config would discard; if ``fold_artifacts`` names a date that is no origin;
             if the model fails its preflight (``run_preflight``); or if the
-            benchmark's backtest fails, or a declared benchmark fit receives other
-            settings (``backtest_the_benchmark_on_validation``).
+            benchmark's backtest fails.
 
     Returns:
         PreparedStudy: The trimmed inputs and the study's fixed choices.
@@ -406,29 +413,133 @@ def prepare_study(
         origin_spine=spine,
         benchmark_monthly_series={},
     )
-    # Imported here: preflight imports _backtest from this module.
-    from modeldev.preflight import backtest_the_benchmark_on_validation, run_preflight
-
     # First, so a model that cannot run fails before any benchmark fit.
     run_preflight(prepared)
-    # Validation before test, so a benchmark refusing its settings fails before any
-    # test fit.
-    series = {"validation": backtest_the_benchmark_on_validation(prepared)}
-    if "test" in pairs:
-        series["test"] = _backtest(
+    # Validation first: in another order a benchmark sharing state across calls, such
+    # as a seeded random stream, would score validation differently.
+    series = {
+        window: _backtest(
             prepared,
             block="benchmark",
             sampled={},
-            window="test",
+            window=window,
             origins=None,
             return_fold_artifacts=None,
+        ).monthly_series
+        for window in ("validation", "test")
+        if window in pairs
+    }
+    return dataclasses.replace(prepared, benchmark_monthly_series=series)
+
+
+@contextmanager
+def _forwarding_check(model: StudyModel, expected: dict[str, Any]) -> Iterator[None]:
+    """While the body runs, an observer replaces the declared fit in its wrapper's
+    module and compares each call's settings with ``expected`` on entry, so an edit
+    made after the call is the fit's own. Then refuse a fit never called or any call
+    that differed."""
+    if model.fit_callable is None:
+        yield
+        return
+    wrapper = dynamic_import(model.fit_predict_callable)
+    fit = dynamic_import(model.fit_callable)
+    module, signature = sys.modules[wrapper.__module__], inspect.signature(fit)
+    calls: list[dict[str, list[str]]] = []
+
+    def _observer(*args: Any, **kwargs: Any) -> Any:
+        # No defaults applied, so a withheld setting equal to its default is missing.
+        received = signature.bind(*args, **kwargs).arguments
+        received = {
+            k: v for k, v in received.items() if k not in ("train_df", "exog_df")
+        }
+        calls.append(
+            {
+                "missing": sorted(expected.keys() - received.keys()),
+                "added": sorted(received.keys() - expected.keys()),
+                # Identity first, so an unchanged NaN counts as equal.
+                "changed": sorted(
+                    key
+                    for key in expected.keys() & received.keys()
+                    if not (
+                        received[key] is expected[key] or received[key] == expected[key]
+                    )
+                ),
+            }
         )
-    return dataclasses.replace(
-        prepared,
-        benchmark_monthly_series={
-            window: outputs.monthly_series for window, outputs in series.items()
-        },
-    )
+        return fit(*args, **kwargs)
+
+    setattr(module, fit.__name__, _observer)
+    try:
+        yield
+    finally:
+        setattr(module, fit.__name__, fit)
+    if not calls:
+        raise ValueError(
+            f"model.fit_predict_callable {model.fit_predict_callable!r} never called "
+            f"model.fit_callable {model.fit_callable!r} through its module global, so "
+            "no setting is known to reach the fit."
+        )
+    for number, call in enumerate(calls, start=1):
+        if any(call.values()):
+            raise ValueError(
+                f"model.fit_callable {model.fit_callable!r} received other settings "
+                f"than the study's on call {number} of {len(calls)}: missing "
+                f"{call['missing']}, added {call['added']}, changed {call['changed']}. "
+                f"model.fit_predict_callable {model.fit_predict_callable!r} must pass "
+                "on exactly what it is given."
+            )
+
+
+def _require_a_saved_model(model_obj: Any, save_path: str) -> None:
+    """Save into an empty temporary directory, as Train's final fit saves."""
+    if model_obj is None:
+        raise ValueError(
+            f"model.save_callable {save_path!r} is declared, but "
+            "model.fit_predict_callable returned no model to save."
+        )
+    with tempfile.TemporaryDirectory() as directory:
+        dynamic_import(save_path)(model_obj, Path(directory))
+        try:
+            _require_written_model(Path(directory))
+        except ValueError as error:
+            raise ValueError(f"model.save_callable {save_path!r}: {error}") from error
+
+
+def run_preflight(prepared: PreparedStudy) -> None:
+    """Run the model on the whole panel at validation's earliest origin, each
+    searched parameter at its lower bound, and check what a study relies on.
+
+    A declared fit must receive exactly the study's settings on every call of that
+    fold, and a declared save callable must write the model, whatever the study's
+    ``fold_artifacts``.
+
+    Args:
+        prepared: The study, prepared up to its fold selections.
+
+    Raises:
+        ValueError: If the fold fails, its forecast malformed included; if the
+            wrapper never calls its declared fit through its module global, or a
+            call receives other settings; or if a declared save callable gets no
+            model or writes nothing.
+    """
+    model = prepared.config.model
+    search = prepared.config.search
+    space = search.space if search is not None else {}
+    sampled = {name: bounds.low for name, bounds in space.items()}
+    origin = min(_origins(prepared.pairs["validation"]))
+    with _forwarding_check(model, _hyperparameters(model, sampled)):
+        outputs = _backtest(
+            prepared,
+            block="model",
+            sampled=sampled,
+            window="validation",
+            origins=frozenset({origin}),
+            return_fold_artifacts="all" if model.save_callable else None,
+        )
+    if model.save_callable is not None:
+        _require_a_saved_model(
+            outputs.fold_artifacts[origin].model, model.save_callable
+        )
 
 
 def _narrowed_pairs(

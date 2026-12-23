@@ -630,10 +630,10 @@ def test_a_preflight_failure_leaves_the_benchmark_unfitted(
     monkeypatch.setattr(stand_in_models, "RECEIVED", [])
     counting = {"benchmark.fit_predict_callable": "stand_in_models.logging_fit_predict"}
 
-    with pytest.raises(ValueError, match="never called model.fit_callable"):
+    with pytest.raises(MalformedForecastError, match="missing"):
         prepare_variant(
             counting
-            | {"model.fit_predict_callable": "stand_in_models.fit_skipping_fit_predict"}
+            | {"model.fit_predict_callable": "stand_in_models.empty_fit_predict"}
         )
     calls_after_refusal = len(stand_in_models.RECEIVED)
     prepare_variant(counting)

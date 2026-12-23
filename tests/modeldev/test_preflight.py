@@ -24,44 +24,11 @@ def _saving(save_name: str) -> dict[str, Any]:
     }
 
 
-def _benchmark_pair(wrapper: str) -> dict[str, Any]:
-    """Edits naming a benchmark wrapper of ``mean_fit``, its ``alpha`` fixed at 0.9."""
-    return {
-        "benchmark.fit_predict_callable": f"stand_in_models.{wrapper}",
-        "benchmark.fit_callable": "stand_in_models.mean_fit",
-        "benchmark.fixed_hyperparameters.alpha": 0.9,
-    }
-
-
-def test_a_benchmark_wrapper_withholding_its_settings_is_refused_before_test(
-    prepare_variant: PrepareVariant, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Every comparison would be against the fit's defaults, not the benchmark's."""
-    monkeypatch.setattr(stand_in_models, "RECEIVED", [])
-    first_test = min(
-        pd.Timestamp(p["origin"]) for p in prepare_variant({}).pairs["test"]
-    )
-
-    with pytest.raises(
-        ValueError,
-        match=r"^benchmark\.fit_callable 'stand_in_models\.mean_fit' received other "
-        r"hyperparameters than the study's: missing \['alpha'\]",
-    ):
-        prepare_variant(_benchmark_pair("withholding_mean_fit_predict"))
-
-    assert stand_in_models.RECEIVED
-    assert all(call["last_ds"] < first_test for call in stand_in_models.RECEIVED)
-
-
-def test_a_delegating_benchmark_pair_prepares(prepare_variant: PrepareVariant) -> None:
-    """Its fit receives exactly the benchmark's settings on every call."""
-    prepare_variant(_benchmark_pair("delegating_mean_fit_predict"))
-
-
 def test_the_benchmark_fits_each_validation_origin_then_each_test_origin(
     prepare_variant: PrepareVariant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Validation first, so a benchmark refusing its settings fails before test fits."""
+    """Another order changes the scores of a benchmark sharing state across calls,
+    such as a seeded random stream."""
     monkeypatch.setattr(stand_in_models, "RECEIVED", [])
 
     prepared = prepare_variant(
@@ -83,6 +50,33 @@ def test_a_delegating_pair_with_a_writing_save_callable_passes(
     prepare_variant(_saving("save_one_file"))
 
 
+def test_the_shipped_xgboost_pair_passes_the_forwarding_check(
+    prepare_variant: PrepareVariant,
+) -> None:
+    """A faithful real wrapper, its fit defaulting many settings, must prepare."""
+    module = "fcstnyctaxi.models.xgboost_weekly"
+    prepare_variant(
+        {
+            "model.fit_predict_callable": f"{module}.xgboost_weekly",
+            "model.fit_callable": f"{module}.xgboost_weekly_fit",
+            "model.fixed_hyperparameters.n_estimators": 20,
+            "search.space": {"max_depth": {"type": "int", "low": 2, "high": 6}},
+        }
+    )
+
+
+def test_an_unchanged_nan_setting_passes_the_forwarding_check(
+    prepare_variant: PrepareVariant,
+) -> None:
+    """NaN never equals itself, so only identity shows it reached the fit unchanged."""
+    prepare_variant(
+        {
+            "model.fixed_hyperparameters.depth": float("nan"),
+            "search.space": {"alpha": {"type": "float", "low": 0.01, "high": 1.0}},
+        }
+    )
+
+
 def test_a_wrapper_withholding_hyperparameters_equal_to_the_fits_defaults_is_refused(
     prepare_variant: PrepareVariant,
 ) -> None:
@@ -94,7 +88,9 @@ def test_a_wrapper_withholding_hyperparameters_equal_to_the_fits_defaults_is_ref
     }
 
     with pytest.raises(
-        ValueError, match=r"missing \['alpha', 'depth', 'lags', 'n_jobs'\], added \[\]"
+        ValueError,
+        match=r"model\.fit_callable 'stand_in_models\.delegating_fit' .*missing "
+        r"\['alpha', 'depth', 'lags', 'n_jobs'\], added \[\]",
     ):
         prepare_variant(edits)
 
@@ -111,8 +107,10 @@ def test_a_wrapper_adding_a_hardcoded_hyperparameter_is_refused(
         prepare_variant(edits)
 
 
-def test_true_in_place_of_1_is_refused(prepare_variant: PrepareVariant) -> None:
-    """``True == 1`` in Python, but the fit was handed something else."""
+def test_a_wrapper_overriding_a_written_setting_is_refused(
+    prepare_variant: PrepareVariant,
+) -> None:
+    """The study would record n_jobs 1 while every fit ran 8 threads."""
     with pytest.raises(ValueError, match=r"added \[\], changed \['n_jobs'\]"):
         prepare_variant(_with_wrapper("hardcoding_fit_predict"))
 
@@ -133,14 +131,6 @@ def test_a_fit_editing_its_own_lags_passes(prepare_variant: PrepareVariant) -> N
     )
 
 
-def test_a_value_canonical_json_cannot_write_is_refused_naming_it(
-    prepare_variant: PrepareVariant,
-) -> None:
-    """A numpy integer raised a bare ``TypeError`` from the comparison."""
-    with pytest.raises(ValueError, match=r"'depth'.*int64"):
-        prepare_variant(_with_wrapper("numpy_depth_fit_predict"))
-
-
 @pytest.mark.parametrize(
     "wrapper", ["first_fit_wrong_fit_predict", "second_fit_wrong_fit_predict"]
 )
@@ -158,18 +148,6 @@ def test_a_wrapper_never_calling_its_declared_fit_is_refused(
     """Nothing would show the fit receives the study's hyperparameters."""
     with pytest.raises(ValueError, match="never called model.fit_callable"):
         prepare_variant(_with_wrapper("fit_skipping_fit_predict"))
-
-
-def test_a_model_with_no_declared_fit_passes_without_a_recorder(
-    prepare_variant: PrepareVariant,
-) -> None:
-    """A fit-and-predict callable with no fit half has nothing to record."""
-    prepare_variant(
-        {
-            "model.fit_predict_callable": "stand_in_models.recording_fit_predict",
-            "model.fit_callable": None,
-        }
-    )
 
 
 def test_a_forecast_with_no_rows_is_refused(prepare_variant: PrepareVariant) -> None:
@@ -214,7 +192,7 @@ def test_the_declared_fit_is_restored_after_the_preflight(
     edits: dict[str, Any],
     outcome: AbstractContextManager[Any],
 ) -> None:
-    """A recorder left in place would record every later fit."""
+    """An observer left in place would see every later fit."""
     fit = stand_in_models.delegating_fit
 
     with outcome:

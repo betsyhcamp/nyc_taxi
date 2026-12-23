@@ -8,7 +8,6 @@ import functools
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import pandas as pd
 
 RECEIVED: list[dict[str, Any]] = []
@@ -124,43 +123,6 @@ def mean_fit_predict(
 ) -> pd.DataFrame:
     """A strict benchmark holding each series' training mean, unlike the model."""
     return _hold(_mean_levels(train_df), horizon, freq)
-
-
-def mean_fit(
-    train_df: pd.DataFrame,
-    freq: str,
-    exog_df: pd.DataFrame | None = None,
-    alpha: float = 0.0,
-) -> pd.DataFrame:
-    """A strict benchmark fit: each series' last week and training mean times
-    ``1 + alpha``."""
-    levels = _mean_levels(train_df)
-    return levels.assign(y=levels["y"] * (1 + alpha))
-
-
-def delegating_mean_fit_predict(
-    train_df: pd.DataFrame,
-    horizon: int,
-    freq: str,
-    future_x_df: pd.DataFrame | None = None,
-    **hyperparameters: Any,
-) -> pd.DataFrame:
-    """Hands ``mean_fit`` exactly what it is given, then holds each level."""
-    levels = mean_fit(train_df, freq, exog_df=future_x_df, **hyperparameters)
-    return _hold(levels, horizon, freq)
-
-
-def withholding_mean_fit_predict(
-    train_df: pd.DataFrame,
-    horizon: int,
-    freq: str,
-    future_x_df: pd.DataFrame | None = None,
-    **hyperparameters: Any,
-) -> pd.DataFrame:
-    """Logs its last training week in ``RECEIVED``, then calls ``mean_fit`` without
-    its settings."""
-    RECEIVED.append({"last_ds": train_df["ds"].max()})
-    return _hold(mean_fit(train_df, freq, exog_df=future_x_df), horizon, freq)
 
 
 def workday_fit_predict(
@@ -316,9 +278,9 @@ def hardcoding_fit_predict(
     future_x_df: pd.DataFrame | None = None,
     **hyperparameters: Any,
 ) -> pd.DataFrame:
-    """Calls ``delegating_fit`` with ``n_jobs=True`` hardcoded over the study's."""
+    """Calls ``delegating_fit`` with ``n_jobs=8`` hardcoded over the study's."""
     delegating_fit(
-        train_df, freq, exog_df=future_x_df, **hyperparameters | {"n_jobs": True}
+        train_df, freq, exog_df=future_x_df, **hyperparameters | {"n_jobs": 8}
     )
     return _repeat_last(train_df, horizon, freq)
 
@@ -373,21 +335,6 @@ def faithful_appending_fit_predict(
 ) -> pd.DataFrame:
     """Hands ``lag_appending_fit`` exactly what it is given."""
     lag_appending_fit(train_df, freq, exog_df=future_x_df, **hyperparameters)
-    return _repeat_last(train_df, horizon, freq)
-
-
-def numpy_depth_fit_predict(
-    train_df: pd.DataFrame,
-    horizon: int,
-    freq: str,
-    future_x_df: pd.DataFrame | None = None,
-    **hyperparameters: Any,
-) -> pd.DataFrame:
-    """Hands ``delegating_fit`` its ``depth`` as a numpy integer."""
-    depth = np.int64(hyperparameters["depth"])
-    delegating_fit(
-        train_df, freq, exog_df=future_x_df, **hyperparameters | {"depth": depth}
-    )
     return _repeat_last(train_df, horizon, freq)
 
 

@@ -41,8 +41,6 @@ _SCHEMA = ConfigDict(
 )
 _URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 _GCS_URI = re.compile(r"^gs://[^/]+/.+")
-# What tsbricks and the wrapper pass a callable; never a hyperparameter.
-_DATA_PARAMETERS = frozenset({"train_df", "horizon", "exog_df", "future_x_df"})
 # Names refused from search.space, each with its reason.
 _UNSEARCHABLE = {
     "n_jobs": "set it in model.fixed_hyperparameters",
