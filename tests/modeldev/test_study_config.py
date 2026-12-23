@@ -281,9 +281,9 @@ _SCHEMA_FAULTS = [
     pytest.param({"search.n_trials": 0}, "search.n_trials", id="no_trials"),
     pytest.param({"fold_artifacts": []}, "fold_artifacts", id="fold_artifacts_empty"),
     pytest.param(
-        {"fold_artifacts": [date(2025, 1, 12), date(2025, 1, 5)]},
+        {"fold_artifacts": [date(2025, 1, 5), date(2025, 1, 12), date(2025, 1, 5)]},
         "fold_artifacts",
-        id="fold_artifacts_not_increasing",
+        id="fold_artifacts_repeated",
     ),
     pytest.param(
         {"model.features.lags": [date(2025, 1, 1)]},
@@ -383,17 +383,29 @@ def test_a_key_outside_its_files_tuple_is_refused_naming_the_file(
         load_study_text(yaml.safe_dump(data["study"]), yaml.safe_dump(data["protocol"]))
 
 
-def test_a_missing_benchmark_is_refused(
+@pytest.mark.parametrize(
+    ("file", "key"), [("protocol", "benchmark"), ("study", "fold_artifacts")]
+)
+def test_a_missing_required_key_is_refused(
     study_file_yaml: str,
     group_protocol_yaml: str,
     load_study_text: Callable[..., StudyConfig],
+    file: str,
+    key: str,
 ) -> None:
-    """Every study is compared with a benchmark its group protocol declares."""
-    data = yaml.safe_load(group_protocol_yaml)
-    del data["benchmark"]
+    """Every study is compared with its group's benchmark, and states which folds it
+    keeps, so heavy outputs are neither kept nor missing by accident."""
+    data = {
+        "study": yaml.safe_load(study_file_yaml),
+        "protocol": yaml.safe_load(group_protocol_yaml),
+    }
+    del data[file][key]
 
-    with pytest.raises(ValidationError, match=r"benchmark\n  Field required"):
-        load_study_text(study_file_yaml, yaml.safe_dump(data, sort_keys=False))
+    with pytest.raises(ValidationError, match=rf"{key}\n  Field required"):
+        load_study_text(
+            yaml.safe_dump(data["study"], sort_keys=False),
+            yaml.safe_dump(data["protocol"], sort_keys=False),
+        )
 
 
 def test_a_repeated_key_is_refused(

@@ -394,9 +394,7 @@ class StudyConfig(BaseModel):
     test_periods: EvaluationPeriods | None = None
     objective: Objective
     reference_metrics: list[str] = ["wrmae_pooled", "signed_bias_pooled"]
-    fold_artifacts: Literal["none", "last", "last_per_month", "all"] | list[date] = (
-        "last_per_month"
-    )
+    fold_artifacts: Literal["none", "all"] | Annotated[list[date], Field(min_length=1)]
     storage: StorageSettings
 
     @field_validator("reference_metrics")
@@ -411,17 +409,16 @@ class StudyConfig(BaseModel):
 
     @field_validator("fold_artifacts")
     @classmethod
-    def _explicit_dates_are_increasing(
+    def _explicit_dates_are_named_once(
         cls, selection: str | list[date]
     ) -> str | list[date]:
+        """A repeat is a typo that keeps one fold fewer than written; pydantic has no
+        list-uniqueness constraint under strict loading."""
         if isinstance(selection, list):
-            if not selection:
-                raise ValueError("is an empty list; name a date, or write none.")
-            if any(
-                later <= earlier for earlier, later in itertools.pairwise(selection)
-            ):
-                days = [day.isoformat() for day in selection]
-                raise ValueError(f"{days} is not strictly increasing.")
+            repeated = sorted({day for day in selection if selection.count(day) > 1})
+            if repeated:
+                days = [day.isoformat() for day in repeated]
+                raise ValueError(f"repeats {days}; name each date once.")
         return selection
 
     @model_validator(mode="after")

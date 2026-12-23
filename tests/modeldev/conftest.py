@@ -132,7 +132,7 @@ search:
   pruner: wilcoxon
   n_trials: 20
 
-fold_artifacts: last_per_month
+fold_artifacts: all
 """
 
 

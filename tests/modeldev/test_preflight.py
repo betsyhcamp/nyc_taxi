@@ -164,7 +164,7 @@ def test_a_declared_save_callable_with_no_model_returned_is_refused(
         prepare_variant({"model.save_callable": "stand_in_models.save_one_file"})
 
 
-@pytest.mark.parametrize("fold_artifacts", ["last_per_month", "none"])
+@pytest.mark.parametrize("fold_artifacts", ["all", "none"])
 def test_a_save_writing_nothing_is_refused_whatever_the_study_keeps(
     prepare_variant: PrepareVariant, fold_artifacts: str
 ) -> None:

@@ -67,15 +67,6 @@ def _model_values(summary: pd.DataFrame, prepared: PreparedStudy) -> pd.Series:
     return rows.set_index("horizon")["value"]
 
 
-def _latest_per_target_month(
-    origins: list[pd.Timestamp], calendar: pd.DataFrame
-) -> frozenset[pd.Timestamp]:
-    """Each horizon-1 target month's latest origin; that month holds the next week."""
-    month_of = calendar.set_index("ds")["fiscal_year_month"]
-    latest = {month_of[origin + pd.Timedelta(weeks=1)]: origin for origin in origins}
-    return frozenset(latest.values())
-
-
 def test_the_shared_data_prepares_with_what_the_tests_rely_on(
     prepare_variant: PrepareVariant, study_data: Any
 ) -> None:
@@ -225,7 +216,7 @@ def test_a_study_tiers_and_scores_with_the_protocols_tier_labels(
         prepared, sampled=_SAMPLED, window="validation", purpose="record"
     ).scores.fold_metrics
 
-    assert prepared.tiering.trailing_weeks == 13
+    assert prepared.config.tiering.trailing_weeks == 13
     assert tiers == set(labels)
     assert set(labels) <= set(scored["tier"])
 
@@ -242,6 +233,19 @@ def test_a_benchmark_receives_its_own_features(
     )
 
 
+def test_a_benchmark_feature_from_the_additional_file_is_refused(
+    prepare_variant: PrepareVariant,
+) -> None:
+    """Each study sets its own file, so one group's benchmark would differ between
+    its studies with nothing in either file saying so."""
+    with pytest.raises(
+        ValueError,
+        match=r"benchmark\.features\.exog_features names 'week_sin'.*"
+        r"inputs\.additional_exog",
+    ):
+        prepare_variant({"benchmark.features.exog_features": ["week_sin"]})
+
+
 def test_a_study_weights_series_with_the_protocols_weighting(
     prepare_variant: PrepareVariant,
 ) -> None:
@@ -256,7 +260,7 @@ def test_a_study_weights_series_with_the_protocols_weighting(
         for prepared in (shipped, edited)
     ]
 
-    assert edited.weighting.trailing_weeks == 4
+    assert edited.config.weighting.trailing_weeks == 4
     assert len(weights[0]) == len(weights[1])
     assert (weights[0] != weights[1]).any()
 
@@ -377,21 +381,16 @@ def test_a_misspelled_key_in_a_protocols_backtest_block_is_refused(
         prepare_variant({"cross_validation.step_szie": 1})
 
 
-@pytest.mark.parametrize("policy", ["none", "last", "last_per_month", "all"])
+@pytest.mark.parametrize("policy", ["none", "all"])
 def test_each_fold_policy_keeps_each_windows_own_folds_on_a_record_call(
-    prepare_variant: PrepareVariant, study_data: Any, policy: str
+    prepare_variant: PrepareVariant, policy: str
 ) -> None:
     """Test artifacts follow the same policy as validation's, checked by folds kept."""
     prepared = prepare_variant({"fold_artifacts": policy})
 
     for window in ("validation", "test"):
         origins = _origins(prepared, window)
-        expected = {
-            "none": set(),
-            "all": set(origins),
-            "last": {origins[-1]},
-            "last_per_month": _latest_per_target_month(origins, study_data.calendar),
-        }[policy]
+        expected = {"none": set(), "all": set(origins)}[policy]
         kept = evaluate_configuration(
             prepared, sampled=_SAMPLED, window=window, purpose="record"
         ).backtest.fold_artifacts
@@ -401,20 +400,24 @@ def test_each_fold_policy_keeps_each_windows_own_folds_on_a_record_call(
 def test_explicit_fold_dates_go_to_the_window_holding_each(
     prepare_variant: PrepareVariant,
 ) -> None:
-    """Each window takes its own dates, compared as timestamps."""
+    """Each window takes its own dates, compared as timestamps, in any order; a record
+    call returns exactly its window's folds."""
     base = prepare_variant({})
-    chosen = {
-        "validation": _origins(base, "validation")[2],
-        "test": _origins(base, "test")[1],
-    }
+    validation, test = _origins(base, "validation"), _origins(base, "test")
+    chosen = {"validation": [validation[5], validation[2]], "test": [test[1]]}
 
     prepared = prepare_variant(
-        {"fold_artifacts": [origin.date() for origin in chosen.values()]}
+        {"fold_artifacts": [o.date() for origins in chosen.values() for o in origins]}
     )
 
     assert prepared.fold_artifact_origins == {
-        window: frozenset({origin}) for window, origin in chosen.items()
+        window: frozenset(origins) for window, origins in chosen.items()
     }
+    for window, origins in chosen.items():
+        kept = evaluate_configuration(
+            prepared, sampled=_SAMPLED, window=window, purpose="record"
+        ).backtest.fold_artifacts
+        assert set(kept) == set(origins)
 
 
 def test_test_only_fold_dates_leave_validation_none(
@@ -441,8 +444,8 @@ def test_a_fold_date_in_no_window_is_refused_beside_a_known_one(
 
 
 def test_an_empty_origin_subset_is_refused(prepare_variant: PrepareVariant) -> None:
-    """An empty subset would run no fold."""
-    with pytest.raises(ValueError, match="origins is empty"):
+    """Read as no subset, it would score the whole window."""
+    with pytest.raises(ValueError, match="forecast_origins"):
         _backtest(
             prepare_variant({}),
             block="model",
@@ -499,16 +502,13 @@ def test_a_panel_with_no_history_at_validations_first_origin_is_refused(
 ) -> None:
     """A model forecasting nothing from nothing passes, and trials skip the fold."""
     panel = study_data.panel[study_data.panel["ds"] >= pd.Timestamp("2025-01-05")]
-    edits = _with_model("history_bound_fit_predict") | {
-        "benchmark.fit_predict_callable": "stand_in_models.history_bound_fit_predict"
-    }
 
     with pytest.raises(
         ValueError,
         match=r"validation_periods' earliest origin, 2024-12-22, precedes the panel's "
         r"first week, 2025-01-05",
     ):
-        prepare_variant(edits, panel=panel)
+        prepare_variant({}, panel=panel)
 
 
 def test_a_panel_starting_at_validations_first_origin_prepares(
@@ -642,22 +642,6 @@ def test_purpose_and_objective_decide_what_is_scored(
     assert set(summary["metric"]) == metrics
 
 
-@pytest.mark.parametrize("window", ["validation", "test"])
-def test_a_record_call_keeps_exactly_its_windows_selection(
-    prepare_variant: PrepareVariant, window: str
-) -> None:
-    """Checked on the folds returned: every origin would satisfy a check of "all"."""
-    prepared = prepare_variant({})
-    selection = prepared.fold_artifact_origins[window]
-
-    evaluation = evaluate_configuration(
-        prepared, sampled=_SAMPLED, window=window, purpose="record"
-    )
-
-    assert len(selection) < len(_origins(prepared, window))
-    assert set(evaluation.backtest.fold_artifacts) == selection
-
-
 def test_a_trial_keeps_no_fold_artifacts_even_under_all(
     prepare_variant: PrepareVariant,
 ) -> None:
@@ -675,12 +659,10 @@ def test_a_trial_keeps_no_fold_artifacts_even_under_all(
 @pytest.mark.parametrize(
     ("edits", "call", "match"),
     [
-        ({}, {"window": "holdout"}, "window 'holdout' is not one of this study's"),
-        ({"test_periods": None}, {"window": "test"}, "window 'test' is not one of"),
         ({}, {"window": "test"}, "A trial on the test window"),
         ({}, {"purpose": "final"}, "purpose must be one of"),
     ],
-    ids=["unknown_window", "no_test_window", "trial_on_test", "unknown_purpose"],
+    ids=["trial_on_test", "unknown_purpose"],
 )
 def test_a_call_no_study_runs_is_refused(
     prepare_variant: PrepareVariant,
@@ -761,7 +743,7 @@ def test_two_sampled_values_give_the_objectives_of_their_own_forecasts(
                 challenger_ms=direct.monthly_series,
                 calendar_df=prepared.calendar,
                 challenger_model=prepared.config.model.name,
-                tier_labels=tuple(prepared.tiering.tier_labels),
+                tier_labels=tuple(prepared.config.tiering.tier_labels),
                 metric_names=(prepared.config.objective.metric,),
                 benchmark=None,
             ).summary_metrics,

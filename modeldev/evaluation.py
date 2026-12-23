@@ -25,8 +25,6 @@ from modeldev._train import (
     EvaluateOutputs,
     EvaluationPeriods,
     MalformedForecastError,
-    Tiering,
-    Weighting,
     _check_cross_field,
     _check_no_dropped_keys,
     _deep_merge,
@@ -69,10 +67,6 @@ class PreparedStudy:
     """
 
     config: StudyConfig
-    data_layer: dict[str, Any]
-    backtest_layer: dict[str, Any]
-    tiering: Tiering
-    weighting: Weighting
     horizon_weights: dict[str, float]  # normalized, from the resolved study
     panel: pd.DataFrame
     calendar: pd.DataFrame
@@ -129,6 +123,12 @@ def _require_features_present(
                 raise ValueError(
                     f"{block}.features.exog_features names {feature!r}, a column of "
                     f"{where}; a feature must be a column of exactly one. {columns}."
+                )
+            if block == "benchmark" and holders == ["inputs.additional_exog"]:
+                raise ValueError(
+                    f"benchmark.features.exog_features names {feature!r}, a column of "
+                    "inputs.additional_exog, which each study sets for itself; the "
+                    "group's benchmark may name calendar features only."
                 )
 
 
@@ -233,21 +233,25 @@ def _hyperparameters(settings: StudyModel, sampled: dict[str, Any]) -> dict[str,
 
 
 def _config_parts(
-    data_layer: dict[str, Any],
-    backtest_layer: dict[str, Any],
-    fit_predict_callable: str,
-    hyperparameters: dict[str, Any],
+    config: StudyConfig,
+    block: Block,
+    sampled: dict[str, Any],
     pairs: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], ...]:
-    """What ``merge_configs`` composes, the later winning: Train's two layers, then
-    the block's model and the call's origins."""
+    """What ``merge_configs`` composes, the later winning: the protocol's data and
+    backtest blocks, then the block's model and the call's origins."""
+    settings: StudyModel = getattr(config, block)
     return (
-        {"data": data_layer},
-        backtest_layer,
+        {"data": config.data},
+        {
+            "cross_validation": config.cross_validation,
+            "evaluation": config.evaluation,
+            "aggregation": config.aggregation,
+        },
         {
             "model": {
-                "fit_predict_callable": fit_predict_callable,
-                "hyperparameters": hyperparameters,
+                "fit_predict_callable": settings.fit_predict_callable,
+                "hyperparameters": _hyperparameters(settings, sampled),
             },
             "cross_validation": {"forecast_origins": pairs},
         },
@@ -255,9 +259,7 @@ def _config_parts(
 
 
 def _fold_selections(
-    policy: str | list,
-    window_origins: dict[str, frozenset[pd.Timestamp]],
-    spine: pd.DataFrame,
+    policy: str | list, window_origins: dict[str, frozenset[pd.Timestamp]]
 ) -> dict[str, FoldSelection]:
     """The study's ``fold_artifacts`` policy applied to each window's own origins;
     an empty selection is None."""
@@ -265,17 +267,6 @@ def _fold_selections(
         return dict.fromkeys(window_origins)
     if policy == "all":
         return dict.fromkeys(window_origins, "all")
-    if policy == "last":
-        return {window: frozenset({max(o)}) for window, o in window_origins.items()}
-    if policy == "last_per_month":
-        return {
-            window: frozenset(
-                spine[spine["forecast_origin_date"].isin(list(origins))]
-                .groupby("target_month")["forecast_origin_date"]
-                .max()
-            )
-            for window, origins in window_origins.items()
-        }
     requested = {pd.Timestamp(day) for day in policy}
     unknown = sorted(requested.difference(*window_origins.values()))
     if unknown:
@@ -351,18 +342,7 @@ def prepare_study(
         )
     _require_history_at_the_first_origin(panel, pairs)
 
-    backtest_layer = {
-        "cross_validation": config.cross_validation,
-        "evaluation": config.evaluation,
-        "aggregation": config.aggregation,
-    }
-    parts = _config_parts(
-        config.data,
-        backtest_layer,
-        config.model.fit_predict_callable,
-        _hyperparameters(config.model, {}),
-        list(pairs["validation"]),
-    )
+    parts = _config_parts(config, "model", {}, list(pairs["validation"]))
     _check_no_dropped_keys(
         functools.reduce(_deep_merge, parts, {}),
         merge_configs(*parts),
@@ -379,19 +359,13 @@ def prepare_study(
 
     prepared = PreparedStudy(
         config=config,
-        data_layer=config.data,
-        backtest_layer=backtest_layer,
-        tiering=config.tiering,
-        weighting=config.weighting,
         horizon_weights=resolve_study(config)["objective"]["horizon_weights"],
         panel=panel,
         calendar=calendar,
         additional_exog=additional_exog,
         start_months=start_months,
         pairs=pairs,
-        fold_artifact_origins=_fold_selections(
-            config.fold_artifacts, window_origins, spine
-        ),
+        fold_artifact_origins=_fold_selections(config.fold_artifacts, window_origins),
         origin_spine=spine,
         benchmark_monthly_series={},
     )
@@ -524,27 +498,6 @@ def run_preflight(prepared: PreparedStudy) -> None:
         )
 
 
-def _narrowed_pairs(
-    pairs: tuple[dict[str, Any], ...],
-    window: str,
-    origins: frozenset[pd.Timestamp] | None,
-) -> list[dict[str, Any]]:
-    """A window's pairs, narrowed to ``origins`` when given, each of which must be
-    one of the window's."""
-    if origins is None:
-        return list(pairs)
-    if not origins:
-        raise ValueError("origins is empty; name an origin, or pass None.")
-    known = _origins(pairs)
-    unknown = sorted((o for o in origins if o not in known), key=str)
-    if unknown:
-        raise ValueError(
-            f"origins names {unknown[:5]}, which are not origins of the {window} "
-            "window. Origins must be pd.Timestamp: a date or a string never matches."
-        )
-    return [pair for pair in pairs if pd.Timestamp(pair["origin"]) in origins]
-
-
 def _composed_config(
     prepared: PreparedStudy,
     block: Block,
@@ -552,16 +505,7 @@ def _composed_config(
     pairs: list[dict[str, Any]],
 ) -> Any:
     """The backtest config a block runs with on ``pairs``; a record saves the same."""
-    settings: StudyModel = getattr(prepared.config, block)
-    return merge_configs(
-        *_config_parts(
-            prepared.data_layer,
-            prepared.backtest_layer,
-            settings.fit_predict_callable,
-            _hyperparameters(settings, sampled),
-            pairs,
-        )
-    )
+    return merge_configs(*_config_parts(prepared.config, block, sampled, pairs))
 
 
 def _backtest(
@@ -573,16 +517,27 @@ def _backtest(
     origins: frozenset[pd.Timestamp] | None,
     return_fold_artifacts: FoldSelection,
 ) -> BacktestOutputs:
-    """One block's backtest over a window's origins, refusing malformed forecasts."""
+    """One block's backtest over a window's origins, or those of them in ``origins``,
+    refusing malformed forecasts."""
     settings: StudyModel = getattr(prepared.config, block)
-    pairs = _narrowed_pairs(prepared.pairs[window], window, origins)
+    pairs = list(prepared.pairs[window])
+    if origins is not None:
+        pairs = [pair for pair in pairs if pd.Timestamp(pair["origin"]) in origins]
+        # A window's origins are unique, so fewer pairs means an origin matched none.
+        if len(pairs) < len(origins):
+            unmatched = sorted(origins - _origins(tuple(pairs)), key=str)
+            raise ValueError(
+                f"origins names {unmatched[:5]}, which are not origins of the "
+                f"{window} window. Origins must be pd.Timestamp: a date or a string "
+                "never matches."
+            )
     cfg = _composed_config(prepared, block, sampled, pairs)
     _check_cross_field(cfg)
     try:
         return compute_backtest_outputs(
             cfg=cfg,
-            tiering=prepared.tiering,
-            weighting=prepared.weighting,
+            tiering=prepared.config.tiering,
+            weighting=prepared.config.weighting,
             ts_df=prepared.panel,
             calendar_df=prepared.calendar,
             additional_exog_df=prepared.additional_exog,
@@ -604,10 +559,6 @@ def _require_a_call(
     purpose: str,
 ) -> None:
     """Refuse a call no study runs, before any fit."""
-    if window not in prepared.pairs:
-        raise ValueError(
-            f"window {window!r} is not one of this study's, {list(prepared.pairs)}."
-        )
     if purpose not in _PURPOSES:
         raise ValueError(f"purpose must be one of {list(_PURPOSES)}, got {purpose!r}.")
     if purpose == "trial" and window == "test":
@@ -699,10 +650,10 @@ def evaluate_configuration(
         purpose: ``"trial"`` or ``"record"``.
 
     Raises:
-        ValueError: On an unknown window or purpose; on a trial on the test
-            window; on ``origins`` with a record call; on an empty subset or an
-            origin outside the window; if the backtest fails, a malformed forecast
-            included; or if a weighted horizon has no row or a non-finite value.
+        ValueError: On an unknown purpose; on a trial on the test window; on
+            ``origins`` with a record call; on an empty subset or an origin outside
+            the window; if the backtest fails, a malformed forecast included; or if
+            a weighted horizon has no row or a non-finite value.
 
     Returns:
         Evaluation: The backtest, its scores, the objective and the per-origin rows.
@@ -731,7 +682,7 @@ def evaluate_configuration(
         challenger_ms=backtest.monthly_series,
         calendar_df=prepared.calendar,
         challenger_model=config.model.name,
-        tier_labels=tuple(prepared.tiering.tier_labels),
+        tier_labels=tuple(prepared.config.tiering.tier_labels),
         metric_names=(metric, *config.reference_metrics) if record else (metric,),
         benchmark=benchmark,
     )
