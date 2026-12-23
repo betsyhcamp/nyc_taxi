@@ -100,6 +100,10 @@ def test_the_code_record_copies_the_module_of_each_callable_a_study_runs(
                 "stand_in_wrapper.other_module_fit_predict"
             ),
             "benchmark.fit_callable": "stand_in_models.delegating_fit",
+            # Never run, since no benchmark model is saved.
+            "benchmark.save_callable": (
+                "fcstnyctaxi.models.lightgbm_weekly.lightgbm_weekly_save"
+            ),
         }
     )
     config = load_study_config(study_file)

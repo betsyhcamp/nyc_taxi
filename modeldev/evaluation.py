@@ -683,7 +683,10 @@ def evaluate_configuration(
         calendar_df=prepared.calendar,
         challenger_model=config.model.name,
         tier_labels=tuple(prepared.config.tiering.tier_labels),
-        metric_names=(metric, *config.reference_metrics) if record else (metric,),
+        # The objective once, though the reference metrics may name it too.
+        metric_names=tuple(dict.fromkeys((metric, *config.reference_metrics)))
+        if record
+        else (metric,),
         benchmark=benchmark,
     )
     objective, by_horizon = _objective(

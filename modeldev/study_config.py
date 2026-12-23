@@ -20,11 +20,9 @@ from pydantic import (
     model_validator,
 )
 from tsbricks.runner import dynamic_import
-from yaml.representer import SafeRepresenter
 
 from modeldev._train import (
     METRIC_NAMES,
-    PANEL_REQUIRED_COLUMNS,
     EvaluationPeriods,
     StorageSettings,
     Tiering,
@@ -41,42 +39,15 @@ _SCHEMA = ConfigDict(
     frozen=True, extra="forbid", strict=True, ser_json_inf_nan="constants"
 )
 _URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
-_GCS_URI = re.compile(r"^gs://[^/]+/.+")
 # Names refused from search.space, each with its reason.
 _UNSEARCHABLE = {
     "n_jobs": "set it in model.fixed_hyperparameters",
-    "freq": (
-        "it is a frequency alias, which a numeric range cannot produce; set it in "
-        "model.fixed_hyperparameters"
-    ),
     "lags": (
         "it is a list, which a numeric range cannot produce; set it in model.features"
     ),
 }
-_JSON_SCALARS = (str, int, float, bool, type(None))
 # Optuna 4.6.0 refuses a sampler seed outside 0 to 2**32 - 1.
 _MAX_SEED = 2**32 - 1
-
-
-def _require_json_shapes(value: Any, path: str) -> None:
-    """Refuse what the hash's JSON would not tell apart from another value, such as a
-    date, a set or a mapping with non-text keys."""
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if not isinstance(key, str):
-                raise ValueError(
-                    f"{path or 'A mapping'} has the {type(key).__name__} key {key!r}; "
-                    "keys must be text."
-                )
-            _require_json_shapes(item, f"{path}.{key}" if path else key)
-    elif isinstance(value, list):
-        for index, item in enumerate(value):
-            _require_json_shapes(item, f"{path}[{index}]")
-    elif not isinstance(value, _JSON_SCALARS):
-        raise ValueError(
-            f"{path} is a {type(value).__name__}; a value here must be text, a number, "
-            "a boolean, null, a list or a mapping with text keys."
-        )
 
 
 class StudyInputs(BaseModel):
@@ -85,20 +56,6 @@ class StudyInputs(BaseModel):
     panel: str
     calendar: str
     additional_exog: str | None = None
-
-    @field_validator("panel", "calendar", "additional_exog")
-    @classmethod
-    def _is_a_gcs_uri_or_a_local_path(cls, location: str | None) -> str | None:
-        """Refuse a URI with no bucket, and any URL scheme but gs."""
-        if (
-            location is not None
-            and _URL_SCHEME.match(location)
-            and not _GCS_URI.match(location)
-        ):
-            raise ValueError(
-                f"{location!r} is neither gs://<bucket>/<path> nor a local path."
-            )
-        return location
 
 
 class StudyFeatures(BaseModel):
@@ -110,26 +67,14 @@ class StudyFeatures(BaseModel):
 
     @field_validator("exog_features")
     @classmethod
-    def _are_named_once_and_not_panel_columns(cls, features: list[str]) -> list[str]:
+    def _are_named_once(cls, features: list[str]) -> list[str]:
         """Any input column may be a feature; which input holds each is checked once
         the inputs are read."""
-        panel = sorted(set(features) & set(PANEL_REQUIRED_COLUMNS))
-        if panel:
-            raise ValueError(
-                f"names {panel}, among the panel's columns "
-                f"{list(PANEL_REQUIRED_COLUMNS)}; the exogenous frame is joined onto "
-                "the panel, so no feature may be one."
-            )
         # Train accepts a repeat, and a fit then sees two columns with one name.
         repeated = sorted({name for name in features if features.count(name) > 1})
         if repeated:
             raise ValueError(f"repeats {repeated}; name each feature once.")
         return features
-
-    @model_validator(mode="after")
-    def _arguments_have_json_shapes(self) -> "StudyFeatures":
-        _require_json_shapes(self.arguments, "")
-        return self
 
     @property
     def arguments(self) -> dict[str, Any]:
@@ -146,12 +91,6 @@ class StudyModel(BaseModel):
     save_callable: str | None = None
     features: StudyFeatures
     fixed_hyperparameters: dict[str, Any] = Field(default_factory=dict)
-
-    @field_validator("fixed_hyperparameters")
-    @classmethod
-    def _values_have_json_shapes(cls, fixed: dict[str, Any]) -> dict[str, Any]:
-        _require_json_shapes(fixed, "")
-        return fixed
 
 
 def _require_a_range(low: float, high: float, log: bool) -> None:
@@ -193,15 +132,15 @@ class IntRange(BaseModel):
         return self
 
 
-def _listed_months(field: str, periods: EvaluationPeriods) -> list[int] | None:
-    """A window's listed start months, refused unless strictly increasing; None
-    when the window derives them."""
+def _require_increasing_months(field: str, periods: EvaluationPeriods) -> None:
+    """Listed start months must increase: a repeated month or a wrong year mid-list
+    would score silently, since origins are built for any calendar month and
+    deduplicated."""
     months = periods.start_months
     if months is not None and any(
         later <= earlier for earlier, later in itertools.pairwise(months)
     ):
         raise ValueError(f"{field}.start_months {months} is not strictly increasing.")
-    return months
 
 
 OBJECTIVE_METRICS: tuple[str, ...] = ("wape", "wrmae_pooled", "wrmae_per_series")
@@ -399,12 +338,10 @@ class StudyConfig(BaseModel):
 
     @field_validator("reference_metrics")
     @classmethod
-    def _are_registry_metrics_named_once(cls, names: list[str]) -> list[str]:
+    def _are_registry_metrics(cls, names: list[str]) -> list[str]:
         unknown = [name for name in names if name not in METRIC_NAMES]
         if unknown:
             raise ValueError(f"{unknown} are not among {list(METRIC_NAMES)}.")
-        if len(set(names)) != len(names):
-            raise ValueError(f"{names} repeats a metric; name each once.")
         return names
 
     @field_validator("fold_artifacts")
@@ -442,15 +379,6 @@ class StudyConfig(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _benchmark_saves_nothing(self) -> "StudyConfig":
-        if self.benchmark.save_callable is not None:
-            raise ValueError(
-                "benchmark.save_callable is set, and a benchmark's models are never "
-                "saved; remove it."
-            )
-        return self
-
-    @model_validator(mode="after")
     def _roles_have_distinct_names(self) -> "StudyConfig":
         """Evaluate refuses one name in both roles only once the benchmark is scored,
         which may be the first record call."""
@@ -463,24 +391,19 @@ class StudyConfig(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _windows_are_ordered_and_aligned(self) -> "StudyConfig":
-        """Derived months are known only once the panel is read, so the order is
-        checked here only when both windows list theirs."""
-        validation = _listed_months("validation_periods", self.validation_periods)
+    def _months_increase_and_horizons_match(self) -> "StudyConfig":
+        """Whether validation ends before test begins is checked by preparation, the
+        first place derived months are known."""
+        _require_increasing_months("validation_periods", self.validation_periods)
         if self.test_periods is None:
             return self
-        test = _listed_months("test_periods", self.test_periods)
+        _require_increasing_months("test_periods", self.test_periods)
         horizon = self.validation_periods.forecast_horizon_months
         if self.test_periods.forecast_horizon_months != horizon:
             raise ValueError(
                 f"test_periods.forecast_horizon_months is "
                 f"{self.test_periods.forecast_horizon_months}, and validation's is "
                 f"{horizon}; one objective scores one set of horizons."
-            )
-        if validation is not None and test is not None and test[0] <= validation[-1]:
-            raise ValueError(
-                f"test_periods.start_months begins at {test[0]}, not after "
-                f"validation's last start month, {validation[-1]}."
             )
         return self
 
@@ -496,22 +419,6 @@ class StudyConfig(BaseModel):
             )
         return self
 
-    @model_validator(mode="after")
-    def _reference_metrics_leave_out_the_objective(self) -> "StudyConfig":
-        """Evaluate refuses a metric named twice, so the overlap is refused at load."""
-        metric = self.objective.metric
-        if metric not in self.reference_metrics:
-            return self
-        if "reference_metrics" in self.model_fields_set:
-            raise ValueError(
-                f"reference_metrics names objective.metric {metric!r}, which is "
-                "scored already; remove it from reference_metrics."
-            )
-        raise ValueError(
-            f"objective.metric {metric!r} is among the default reference_metrics "
-            f"{self.reference_metrics}; list reference_metrics without it."
-        )
-
 
 def _is_numeric_text(value: Any) -> bool:
     """Text Python reads as a number, ``inf`` included, which YAML spells ``.inf``."""
@@ -526,23 +433,16 @@ def _is_numeric_text(value: Any) -> bool:
 
 def _numeric_text_error(path: str, text: str) -> ValueError:
     """The refusal, then the fix if a number was meant: unquote a quoted number, or
-    respell text YAML's float rule left as text."""
+    follow YAML's float rule."""
     refusal = (
         f"{path} is the text {text!r}, which looks like a number, and numeric-looking "
         "text is refused anywhere in the file."
     )
     if not isinstance(yaml.safe_load(text), str):
         return ValueError(f"{refusal} If a number was meant, drop the quotes.")
-    number = float(text)
-    # An integer's float spelling would fail an int field.
-    spelling = (
-        str(int(number))
-        if number.is_integer()
-        else SafeRepresenter().represent_float(number).value
-    )
     return ValueError(
-        f"{refusal} If a number was meant, write {spelling}, since YAML reads a float "
-        "only with a dot and a signed exponent."
+        f"{refusal} If a number was meant, YAML reads a float only with a dot and a "
+        "signed exponent, as in 1.0e-8."
     )
 
 

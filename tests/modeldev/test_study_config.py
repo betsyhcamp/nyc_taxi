@@ -49,14 +49,6 @@ _N_JOBS_SEARCHED = {
 }
 
 _SCHEMA_FAULTS = [
-    pytest.param(
-        {"inputs.panel": "gs:///panel.parquet"}, "inputs.panel", id="gcs_no_bucket"
-    ),
-    pytest.param(
-        {"inputs.calendar": "s3://bucket/calendar.parquet"},
-        "inputs.calendar",
-        id="other_url_scheme",
-    ),
     pytest.param({"model.name": "Stand-In"}, "model.name", id="model_name"),
     pytest.param(
         {"model.fixed_hyperparameters.lags": [1]},
@@ -82,11 +74,6 @@ _SCHEMA_FAULTS = [
         id="benchmark_name_in_features_and_fixed",
     ),
     pytest.param(
-        {"benchmark.save_callable": "stand_in_models.save_nothing"},
-        "benchmark.save_callable",
-        id="benchmark_save",
-    ),
-    pytest.param(
         {"benchmark.name": "stand_in"},
         "benchmark.name and model.name",
         id="role_names_equal",
@@ -94,34 +81,11 @@ _SCHEMA_FAULTS = [
     pytest.param(_N_JOBS_SEARCHED, "search.space.n_jobs", id="n_jobs_searched"),
     pytest.param(
         {
-            "model.fixed_hyperparameters": {"n_jobs": 1},
-            "search.space.freq": {"type": "int", "low": 1, "high": 4},
-        },
-        "search.space.freq",
-        id="freq_searched",
-    ),
-    pytest.param(
-        {
             "model.features": {"exog_features": ["fiscal_month", "week_sin"]},
             "search.space.lags": {"type": "int", "low": 1, "high": 52},
         },
         "search.space.lags",
         id="lags_searched",
-    ),
-    pytest.param(
-        {"model.features.exog_features": ["fiscal_month", "unique_id"]},
-        "model.features.exog_features",
-        id="feature_unique_id",
-    ),
-    pytest.param(
-        {"model.features.exog_features": ["ds"]},
-        "model.features.exog_features",
-        id="feature_ds",
-    ),
-    pytest.param(
-        {"model.features.exog_features": ["y"]},
-        "model.features.exog_features",
-        id="feature_y",
     ),
     pytest.param(
         {"model.features.exog_features": ["week_sin", "fiscal_month", "week_sin"]},
@@ -132,6 +96,11 @@ _SCHEMA_FAULTS = [
         {"search.space.alpha.high": 0.001},
         "search.space.alpha",
         id="low_not_below_high",
+    ),
+    pytest.param(
+        {"search.space.alpha.low": 0.5, "search.space.alpha.high": 0.1},
+        "search.space.alpha",
+        id="reversed_range",
     ),
     pytest.param(
         {"search.space.alpha.low": 0.0}, "search.space.alpha", id="log_with_zero_low"
@@ -170,6 +139,11 @@ _SCHEMA_FAULTS = [
         id="months_repeated",
     ),
     pytest.param(
+        {"test_periods.start_months": [202506, 202505]},
+        "test_periods.start_months",
+        id="test_months_not_increasing",
+    ),
+    pytest.param(
         {"test_periods.forecast_horizon_months": 1},
         "test_periods.forecast_horizon_months",
         id="different_horizons",
@@ -181,11 +155,6 @@ _SCHEMA_FAULTS = [
         },
         "test_periods.forecast_horizon_months",
         id="different_horizons_one_window_derived",
-    ),
-    pytest.param(
-        {"test_periods.start_months": [202503]},
-        "test_periods.start_months",
-        id="test_not_after_validation",
     ),
     pytest.param({"objective.metric": "mape"}, "objective.metric", id="unknown_metric"),
     pytest.param(
@@ -221,11 +190,6 @@ _SCHEMA_FAULTS = [
     ),
     pytest.param(
         {"reference_metrics": ["mape"]}, "reference_metrics", id="unknown_reference"
-    ),
-    pytest.param(
-        {"reference_metrics": ["signed_bias_pooled", "signed_bias_pooled"]},
-        "reference_metrics",
-        id="reference_repeated",
     ),
     pytest.param(
         {"search.sampler": _grid(gamma=[1.0])},
@@ -269,9 +233,19 @@ _SCHEMA_FAULTS = [
         id="negative_random_seed",
     ),
     pytest.param(
+        {"search.sampler": {"name": "random", "seed": 2**32}},
+        "search.sampler.random.seed",
+        id="random_seed_too_large",
+    ),
+    pytest.param(
         {"search.sampler": _grid() | {"seed": -1}},
         "search.sampler.grid.seed",
         id="negative_grid_seed",
+    ),
+    pytest.param(
+        {"search.sampler": _grid() | {"seed": 2**32}},
+        "search.sampler.grid.seed",
+        id="grid_seed_too_large",
     ),
     pytest.param(
         {"search.sampler.n_startup_trials": -1},
@@ -285,21 +259,6 @@ _SCHEMA_FAULTS = [
         "fold_artifacts",
         id="fold_artifacts_repeated",
     ),
-    pytest.param(
-        {"model.features.lags": [date(2025, 1, 1)]},
-        "model.features",
-        id="feature_argument_a_date",
-    ),
-    pytest.param(
-        {"model.features.lags": {1: [1]}},
-        "model.features",
-        id="feature_argument_with_an_integer_key",
-    ),
-    pytest.param(
-        {"model.fixed_hyperparameters.alpha_start": date(2025, 1, 1)},
-        "model.fixed_hyperparameters",
-        id="fixed_hyperparameter_a_date",
-    ),
 ]
 
 
@@ -310,30 +269,6 @@ def test_each_schema_check_refuses_its_fault_naming_the_field(
     """A study refused at load names the field to fix, rather than failing hours in."""
     with pytest.raises(ValidationError, match=re.escape(field)):
         load_variant(edits)
-
-
-def test_the_objective_among_the_default_reference_metrics_names_the_defaults(
-    load_variant: LoadVariant,
-) -> None:
-    """The author never wrote the defaults, so the message says where they came from."""
-    with pytest.raises(
-        ValidationError,
-        match=re.escape(
-            "default reference_metrics ['wrmae_pooled', 'signed_bias_pooled']"
-        ),
-    ):
-        load_variant({"objective.metric": "wrmae_pooled"})
-
-
-def test_the_objective_among_listed_reference_metrics_names_the_field(
-    load_variant: LoadVariant,
-) -> None:
-    """Evaluate refuses a metric named twice, so the file is refused at load instead."""
-    with pytest.raises(
-        ValidationError,
-        match=re.escape("reference_metrics names objective.metric 'wape'"),
-    ):
-        load_variant({"reference_metrics": ["wape", "wrmae_pooled"]})
 
 
 def test_an_unknown_nested_key_is_refused(load_variant: LoadVariant) -> None:
@@ -575,34 +510,31 @@ def test_strict_loading_reaches_the_nested_train_class(
 
 
 @pytest.mark.parametrize(
-    ("edits", "path", "spelling"),
+    ("edits", "path"),
     [
-        ({"search.space.alpha.low": "1e-8"}, "search.space.alpha.low", "1.0e-08"),
+        ({"search.space.alpha.low": "1e-8"}, "search.space.alpha.low"),
         (
             {"model.fixed_hyperparameters.tolerance": "1e-8"},
             "model.fixed_hyperparameters.tolerance",
-            "1.0e-08",
         ),
-        ({"model.features.lags": [1, "1e-8"]}, "model.features.lags[1]", "1.0e-08"),
-        ({"search.space.depth.high": "3e3"}, "search.space.depth.high", "3000"),
+        ({"model.features.lags": [1, "1e-8"]}, "model.features.lags[1]"),
+        ({"search.space.depth.high": "3e3"}, "search.space.depth.high"),
         (
             {"model.fixed_hyperparameters.tolerance": "inf"},
             "model.fixed_hyperparameters.tolerance",
-            ".inf",
         ),
     ],
     ids=["search_range", "fixed", "feature_list", "integer_valued", "infinity"],
 )
 def test_text_yaml_reads_as_no_float_is_refused_with_yamls_rule(
-    load_variant: LoadVariant, edits: dict[str, Any], path: str, spelling: str
+    load_variant: LoadVariant, edits: dict[str, Any], path: str
 ) -> None:
     """PyYAML reads 1e-8 as text, which would reach an Any field unconverted."""
     with pytest.raises(ValueError, match=re.escape(f"{path} is the text")) as error:
         load_variant(edits)
 
-    assert (
-        f"If a number was meant, write {spelling}, since YAML reads a float only "
-        "with a dot" in str(error.value)
+    assert "YAML reads a float only with a dot and a signed exponent" in str(
+        error.value
     )
 
 

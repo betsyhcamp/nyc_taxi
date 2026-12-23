@@ -615,8 +615,21 @@ def test_a_benchmark_forecast_fault_is_refused_naming_the_benchmark(
 
 @pytest.mark.parametrize(
     ("edits", "purpose", "with_benchmark"),
-    [({}, "trial", False), (_RELATIVE, "trial", True), ({}, "record", True)],
-    ids=["absolute_trial", "relative_trial", "record"],
+    [
+        ({}, "trial", False),
+        (_RELATIVE, "trial", True),
+        ({}, "record", True),
+        # Evaluate refuses a metric named twice, which would end a study at its record.
+        ({"objective.metric": "wrmae_pooled"}, "record", True),
+        ({"reference_metrics": ["signed_bias_pooled"] * 2}, "record", True),
+    ],
+    ids=[
+        "absolute_trial",
+        "relative_trial",
+        "record",
+        "record_objective_among_default_references",
+        "record_reference_written_twice",
+    ],
 )
 def test_purpose_and_objective_decide_what_is_scored(
     prepare_variant: PrepareVariant,
