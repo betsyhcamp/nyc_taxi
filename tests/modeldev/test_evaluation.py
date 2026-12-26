@@ -1,3 +1,4 @@
+import math
 import re
 from collections.abc import Callable
 from datetime import date
@@ -203,21 +204,37 @@ def _validation_backtest(prepared: PreparedStudy) -> pd.DataFrame:
 
 
 def test_a_study_tiers_and_scores_with_the_protocols_tier_labels(
-    prepare_variant: PrepareVariant,
+    prepare_variant: PrepareVariant, study_data: Any
 ) -> None:
-    """Train's shipped labels must not stand in for the protocol's."""
+    """Train's shipped labels or lookback must not stand in for the protocol's."""
     labels = ["tier_one", "tier_two"]
+    origin = pd.Timestamp("2025-04-13")
+    panel = study_data.panel.copy()
+    # time_series_c's mean over the 13 weeks through the origin is then 1000, above
+    # time_series_b's 366.9; over 52 weeks it is 286.0, below b's 361.7. Two labels
+    # split the four series at their median.
+    rising = (panel["unique_id"] == "time_series_c") & panel["ds"].between(
+        origin - pd.Timedelta(weeks=12), origin
+    )
+    panel.loc[rising, "y"] = 1000.0
     prepared = prepare_variant(
-        {"tiering.tier_labels": labels, "tiering.trailing_weeks": 13}
+        {"tiering.tier_labels": labels, "tiering.trailing_weeks": 13}, panel=panel
     )
 
-    tiers = set(_validation_backtest(prepared)["tier"])
+    series = _validation_backtest(prepared)
+    at_origin = series[series["forecast_origin_date"] == origin].drop_duplicates(
+        "unique_id"
+    )
     scored = evaluate_configuration(
         prepared, sampled=_SAMPLED, window="validation", purpose="record"
     ).scores.fold_metrics
 
-    assert prepared.config.tiering.trailing_weeks == 13
-    assert tiers == set(labels)
+    assert dict(zip(at_origin["unique_id"], at_origin["tier"], strict=True)) == {
+        "time_series_a": "tier_two",
+        "time_series_b": "tier_one",
+        "time_series_c": "tier_two",
+        "time_series_d": "tier_one",
+    }
     assert set(labels) <= set(scored["tier"])
 
 
@@ -260,20 +277,23 @@ def test_a_benchmark_feature_from_the_additional_file_is_refused(
 def test_a_study_weights_series_with_the_protocols_weighting(
     prepare_variant: PrepareVariant,
 ) -> None:
-    """Train's shipped weighting must not stand in for the protocol's."""
-    shipped = prepare_variant({})
-    edited = prepare_variant(
+    """Train's shipped weighting, or either setting at its default, must not stand in
+    for the protocol's."""
+    prepared = prepare_variant(
         {"weighting.trailing_weeks": 4, "weighting.dampening": "sqrt"}
     )
 
-    weights = [
-        _validation_backtest(prepared)["series_weight"].to_numpy()
-        for prepared in (shipped, edited)
+    series = _validation_backtest(prepared)
+    weight = series.loc[
+        (series["unique_id"] == "time_series_a")
+        & (series["forecast_origin_date"] == pd.Timestamp("2024-12-22")),
+        "series_weight",
     ]
 
-    assert edited.config.weighting.trailing_weeks == 4
-    assert len(weights[0]) == len(weights[1])
-    assert (weights[0] != weights[1]).any()
+    # The series' y over the four weeks through that origin, the panel's weeks 100 to
+    # 103 on its five-week cycle.
+    assert not weight.empty
+    assert weight.to_numpy() == pytest.approx(math.sqrt(1000 + 1100 + 1200 + 1300))
 
 
 @pytest.mark.parametrize(

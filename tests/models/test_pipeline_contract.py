@@ -58,7 +58,7 @@ def train_df() -> pd.DataFrame:
 
 
 class _Recorded(Exception):
-    """Raised by the stand-in fit once it has recorded its keyword arguments."""
+    """Raised by the stand-in fit once it has recorded its arguments."""
 
 
 @pytest.mark.parametrize(
@@ -81,7 +81,8 @@ def test_the_wrapper_hands_every_fit_tunable_to_the_fit(
     received: dict[str, Any] = {}
 
     def _record(*args: Any, **kwargs: Any) -> None:
-        received.update(kwargs)
+        # Bound, so a tunable passed positionally is seen; no defaults applied.
+        received.update(inspect.signature(fit).bind(*args, **kwargs).arguments)
         raise _Recorded
 
     monkeypatch.setattr(sys.modules[wrapper.__module__], fit.__name__, _record)
