@@ -1,3 +1,4 @@
+import math
 import re
 from collections.abc import Callable
 from datetime import date
@@ -19,7 +20,6 @@ from modeldev.evaluation import (
     evaluate_configuration,
     prepare_study,
 )
-from modeldev.resolved_study import ResolvedStudy, resolve_study
 from modeldev.study_config import StudyConfig
 
 LoadVariant = Callable[[dict[str, Any]], StudyConfig]
@@ -33,19 +33,6 @@ _WEIGHTED_3_TO_1 = {"objective.horizon_weights": {"horizon_1": 3.0, "horizon_2":
 def _origins(prepared: PreparedStudy, window: str) -> list[pd.Timestamp]:
     """A window's origins, ascending."""
     return sorted(pd.Timestamp(pair["origin"]) for pair in prepared.pairs[window])
-
-
-def _prepare(
-    config: StudyConfig, resolved: ResolvedStudy, study_data: Any
-) -> PreparedStudy:
-    """Prepare ``config`` on the shared data."""
-    return prepare_study(
-        config,
-        resolved,
-        study_data.panel,
-        study_data.calendar,
-        study_data.additional_exog,
-    )
 
 
 def _with_model(callable_name: str) -> dict[str, Any]:
@@ -81,15 +68,6 @@ def _model_values(summary: pd.DataFrame, prepared: PreparedStudy) -> pd.Series:
     return rows.set_index("horizon")["value"]
 
 
-def _latest_per_target_month(
-    origins: list[pd.Timestamp], calendar: pd.DataFrame
-) -> frozenset[pd.Timestamp]:
-    """Each horizon-1 target month's latest origin; that month holds the next week."""
-    month_of = calendar.set_index("ds")["fiscal_year_month"]
-    latest = {month_of[origin + pd.Timedelta(weeks=1)]: origin for origin in origins}
-    return frozenset(latest.values())
-
-
 def test_the_shared_data_prepares_with_what_the_tests_rely_on(
     prepare_variant: PrepareVariant, study_data: Any
 ) -> None:
@@ -112,42 +90,14 @@ def test_the_shared_data_prepares_with_what_the_tests_rely_on(
     assert "weeks_in_month" in prepared.config.model.features.exog_features
 
 
-def test_a_resolved_study_of_another_config_is_refused(
-    load_variant: LoadVariant, study_data: Any
-) -> None:
-    """Train's settings would come from a study other than the one run."""
-    other = resolve_study(load_variant({"objective.metric": "wrmae_per_series"}))
-
-    with pytest.raises(ValueError, match=r"resolved\.content\['study'\] is not"):
-        _prepare(load_variant({}), other, study_data)
-
-
-def test_a_config_differing_only_in_n_trials_prepares(
-    load_variant: LoadVariant, study_data: Any
-) -> None:
-    """A study extended with more trials is the same study."""
-    resolved = resolve_study(load_variant({}))
-
-    _prepare(load_variant({"search.n_trials": 5}), resolved, study_data)
-
-
-def test_a_config_holding_nan_prepares_against_its_own_resolved_study(
-    load_variant: LoadVariant, study_data: Any
-) -> None:
-    """Two dumps holding NaN are never equal under ``==``."""
-    edits = {"model.features.lags": [1, float("nan")]}
-    resolved = resolve_study(load_variant(edits))
-
-    _prepare(load_variant(edits), resolved, study_data)
-
-
-def test_editing_the_config_or_resolved_study_after_preparing_changes_nothing(
+def test_editing_the_config_after_preparing_changes_nothing(
     load_variant: LoadVariant, study_data: Any
 ) -> None:
     """The prepared study must run what was prepared, whatever its caller does next."""
     config = load_variant(_with_model("recording_fit_predict"))
-    resolved = resolve_study(config)
-    prepared = _prepare(config, resolved, study_data)
+    prepared = prepare_study(
+        config, study_data.panel, study_data.calendar, study_data.additional_exog
+    )
 
     def _run() -> tuple[list[int], float]:
         objective = evaluate_configuration(
@@ -157,7 +107,7 @@ def test_editing_the_config_or_resolved_study_after_preparing_changes_nothing(
 
     before = _run()
     config.model.features.model_extra["lags"].append(9)
-    resolved.content["objective"]["horizon_weights"]["horizon_2"] = 0.0
+    config.objective.horizon_weights["horizon_2"] = 0.0
 
     assert _run() == before
 
@@ -254,53 +204,96 @@ def _validation_backtest(prepared: PreparedStudy) -> pd.DataFrame:
 
 
 def test_a_study_tiers_and_scores_with_the_protocols_tier_labels(
-    prepare_variant: PrepareVariant,
+    prepare_variant: PrepareVariant, study_data: Any
 ) -> None:
-    """Train's shipped labels must not stand in for the protocol's."""
+    """Train's shipped labels or lookback must not stand in for the protocol's."""
     labels = ["tier_one", "tier_two"]
+    origin = pd.Timestamp("2025-04-13")
+    panel = study_data.panel.copy()
+    # time_series_c's mean over the 13 weeks through the origin is then 1000, above
+    # time_series_b's 366.9; over 52 weeks it is 286.0, below b's 361.7. Two labels
+    # split the four series at their median.
+    rising = (panel["unique_id"] == "time_series_c") & panel["ds"].between(
+        origin - pd.Timedelta(weeks=12), origin
+    )
+    panel.loc[rising, "y"] = 1000.0
     prepared = prepare_variant(
-        {"tiering.tier_labels": labels, "tiering.trailing_weeks": 13}
+        {"tiering.tier_labels": labels, "tiering.trailing_weeks": 13}, panel=panel
     )
 
-    tiers = set(_validation_backtest(prepared)["tier"])
+    series = _validation_backtest(prepared)
+    at_origin = series[series["forecast_origin_date"] == origin].drop_duplicates(
+        "unique_id"
+    )
     scored = evaluate_configuration(
         prepared, sampled=_SAMPLED, window="validation", purpose="record"
     ).scores.fold_metrics
 
-    assert prepared.tiering.trailing_weeks == 13
-    assert tiers == set(labels)
+    assert dict(zip(at_origin["unique_id"], at_origin["tier"], strict=True)) == {
+        "time_series_a": "tier_two",
+        "time_series_b": "tier_one",
+        "time_series_c": "tier_two",
+        "time_series_d": "tier_one",
+    }
     assert set(labels) <= set(scored["tier"])
 
 
 def test_a_benchmark_receives_its_own_features(
+    prepare_variant: PrepareVariant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Handed the model's features, or none, it would be another benchmark; handed the
+    rows of the model's file, its forecast would change with the model's features."""
+    received = []
+    for model_features in (["fiscal_month"], ["fiscal_month", "week_sin"]):
+        monkeypatch.setattr(stand_in_models, "RECEIVED", [])
+        prepare_variant(
+            {
+                "benchmark.fit_predict_callable": "stand_in_models.workday_fit_predict",
+                "benchmark.features.exog_features": ["count_workdays"],
+                "model.features.exog_features": model_features,
+            }
+        )
+        received.append(stand_in_models.RECEIVED)
+
+    assert received[0]
+    assert received[0] == received[1]
+
+
+def test_a_benchmark_feature_from_the_additional_file_is_refused(
     prepare_variant: PrepareVariant,
 ) -> None:
-    """Handed the model's features, or none, it would be another benchmark."""
-    prepare_variant(
-        {
-            "benchmark.fit_predict_callable": "stand_in_models.workday_fit_predict",
-            "benchmark.features.exog_features": ["count_workdays"],
-        }
-    )
+    """Each study sets its own file, so one group's benchmark would differ between
+    its studies with nothing in either file saying so."""
+    with pytest.raises(
+        ValueError,
+        match=r"benchmark\.features\.exog_features names 'week_sin'.*"
+        r"inputs\.additional_exog",
+    ):
+        prepare_variant(
+            {"benchmark.features.exog_features": ["count_workdays", "week_sin"]}
+        )
 
 
 def test_a_study_weights_series_with_the_protocols_weighting(
     prepare_variant: PrepareVariant,
 ) -> None:
-    """Train's shipped weighting must not stand in for the protocol's."""
-    shipped = prepare_variant({})
-    edited = prepare_variant(
+    """Train's shipped weighting, or either setting at its default, must not stand in
+    for the protocol's."""
+    prepared = prepare_variant(
         {"weighting.trailing_weeks": 4, "weighting.dampening": "sqrt"}
     )
 
-    weights = [
-        _validation_backtest(prepared)["series_weight"].to_numpy()
-        for prepared in (shipped, edited)
+    series = _validation_backtest(prepared)
+    weight = series.loc[
+        (series["unique_id"] == "time_series_a")
+        & (series["forecast_origin_date"] == pd.Timestamp("2024-12-22")),
+        "series_weight",
     ]
 
-    assert edited.weighting.trailing_weeks == 4
-    assert len(weights[0]) == len(weights[1])
-    assert (weights[0] != weights[1]).any()
+    # The series' y over the four weeks through that origin, the panel's weeks 100 to
+    # 103 on its five-week cycle.
+    assert not weight.empty
+    assert weight.to_numpy() == pytest.approx(math.sqrt(1000 + 1100 + 1200 + 1300))
 
 
 @pytest.mark.parametrize(
@@ -419,21 +412,16 @@ def test_a_misspelled_key_in_a_protocols_backtest_block_is_refused(
         prepare_variant({"cross_validation.step_szie": 1})
 
 
-@pytest.mark.parametrize("policy", ["none", "last", "last_per_month", "all"])
+@pytest.mark.parametrize("policy", ["none", "all"])
 def test_each_fold_policy_keeps_each_windows_own_folds_on_a_record_call(
-    prepare_variant: PrepareVariant, study_data: Any, policy: str
+    prepare_variant: PrepareVariant, policy: str
 ) -> None:
     """Test artifacts follow the same policy as validation's, checked by folds kept."""
     prepared = prepare_variant({"fold_artifacts": policy})
 
     for window in ("validation", "test"):
         origins = _origins(prepared, window)
-        expected = {
-            "none": set(),
-            "all": set(origins),
-            "last": {origins[-1]},
-            "last_per_month": _latest_per_target_month(origins, study_data.calendar),
-        }[policy]
+        expected = {"none": set(), "all": set(origins)}[policy]
         kept = evaluate_configuration(
             prepared, sampled=_SAMPLED, window=window, purpose="record"
         ).backtest.fold_artifacts
@@ -443,20 +431,24 @@ def test_each_fold_policy_keeps_each_windows_own_folds_on_a_record_call(
 def test_explicit_fold_dates_go_to_the_window_holding_each(
     prepare_variant: PrepareVariant,
 ) -> None:
-    """Each window takes its own dates, compared as timestamps."""
+    """Each window takes its own dates, compared as timestamps, in any order; a record
+    call returns exactly its window's folds."""
     base = prepare_variant({})
-    chosen = {
-        "validation": _origins(base, "validation")[2],
-        "test": _origins(base, "test")[1],
-    }
+    validation, test = _origins(base, "validation"), _origins(base, "test")
+    chosen = {"validation": [validation[5], validation[2]], "test": [test[1]]}
 
     prepared = prepare_variant(
-        {"fold_artifacts": [origin.date() for origin in chosen.values()]}
+        {"fold_artifacts": [o.date() for origins in chosen.values() for o in origins]}
     )
 
     assert prepared.fold_artifact_origins == {
-        window: frozenset({origin}) for window, origin in chosen.items()
+        window: frozenset(origins) for window, origins in chosen.items()
     }
+    for window, origins in chosen.items():
+        kept = evaluate_configuration(
+            prepared, sampled=_SAMPLED, window=window, purpose="record"
+        ).backtest.fold_artifacts
+        assert set(kept) == set(origins)
 
 
 def test_test_only_fold_dates_leave_validation_none(
@@ -483,8 +475,8 @@ def test_a_fold_date_in_no_window_is_refused_beside_a_known_one(
 
 
 def test_an_empty_origin_subset_is_refused(prepare_variant: PrepareVariant) -> None:
-    """An empty subset would run no fold."""
-    with pytest.raises(ValueError, match="origins is empty"):
+    """Read as no subset, it would score the whole window."""
+    with pytest.raises(ValueError, match="forecast_origins"):
         _backtest(
             prepare_variant({}),
             block="model",
@@ -515,25 +507,27 @@ def test_an_origin_subset_reaching_outside_its_window_is_refused(
         )
 
 
-def test_a_model_frequency_other_than_the_datas_is_refused(
-    prepare_variant: PrepareVariant,
-) -> None:
-    """The model would be fit at a frequency the panel does not carry."""
-    with pytest.raises(ValueError, match="model.hyperparameters.freq is 'W-SAT'"):
-        prepare_variant({"model.fixed_hyperparameters.freq": "W-SAT"})
-
-
-def test_a_protocol_frequency_other_than_the_models_is_refused(
-    prepare_variant: PrepareVariant,
-) -> None:
-    """The panel's declared frequency comes from the protocol, not Train's config."""
-    with pytest.raises(
-        ValueError,
-        match=re.escape(
-            "model.hyperparameters.freq is 'W-SUN' but data.freq is 'W-MON'"
+@pytest.mark.parametrize(
+    ("edits", "message"),
+    [
+        (
+            {"model.fixed_hyperparameters.freq": "W-SAT"},
+            "model.hyperparameters.freq is 'W-SAT'",
         ),
-    ):
-        prepare_variant({"data.freq": "W-MON"})
+        (
+            {"data.freq": "W-MON"},
+            "model.hyperparameters.freq is 'W-SUN' but data.freq is 'W-MON'",
+        ),
+    ],
+    ids=["model", "protocol"],
+)
+def test_a_model_frequency_other_than_the_datas_is_refused(
+    prepare_variant: PrepareVariant, edits: dict[str, Any], message: str
+) -> None:
+    """The model would be fit at a frequency the panel does not carry; the panel's
+    comes from the protocol, not Train's config."""
+    with pytest.raises(ValueError, match=re.escape(message)):
+        prepare_variant(edits)
 
 
 def test_a_panel_with_no_history_at_validations_first_origin_is_refused(
@@ -541,16 +535,13 @@ def test_a_panel_with_no_history_at_validations_first_origin_is_refused(
 ) -> None:
     """A model forecasting nothing from nothing passes, and trials skip the fold."""
     panel = study_data.panel[study_data.panel["ds"] >= pd.Timestamp("2025-01-05")]
-    edits = _with_model("history_bound_fit_predict") | {
-        "benchmark.fit_predict_callable": "stand_in_models.history_bound_fit_predict"
-    }
 
     with pytest.raises(
         ValueError,
         match=r"validation_periods' earliest origin, 2024-12-22, precedes the panel's "
         r"first week, 2025-01-05",
     ):
-        prepare_variant(edits, panel=panel)
+        prepare_variant({}, panel=panel)
 
 
 def test_a_panel_starting_at_validations_first_origin_prepares(
@@ -630,10 +621,10 @@ def test_a_preflight_failure_leaves_the_benchmark_unfitted(
     monkeypatch.setattr(stand_in_models, "RECEIVED", [])
     counting = {"benchmark.fit_predict_callable": "stand_in_models.logging_fit_predict"}
 
-    with pytest.raises(ValueError, match="never called model.fit_callable"):
+    with pytest.raises(MalformedForecastError, match="missing"):
         prepare_variant(
             counting
-            | {"model.fit_predict_callable": "stand_in_models.fit_skipping_fit_predict"}
+            | {"model.fit_predict_callable": "stand_in_models.empty_fit_predict"}
         )
     calls_after_refusal = len(stand_in_models.RECEIVED)
     prepare_variant(counting)
@@ -657,8 +648,21 @@ def test_a_benchmark_forecast_fault_is_refused_naming_the_benchmark(
 
 @pytest.mark.parametrize(
     ("edits", "purpose", "with_benchmark"),
-    [({}, "trial", False), (_RELATIVE, "trial", True), ({}, "record", True)],
-    ids=["absolute_trial", "relative_trial", "record"],
+    [
+        ({}, "trial", False),
+        (_RELATIVE, "trial", True),
+        ({}, "record", True),
+        # Evaluate refuses a metric named twice, which would end a study at its record.
+        ({"objective.metric": "wrmae_pooled"}, "record", True),
+        ({"reference_metrics": ["signed_bias_pooled"] * 2}, "record", True),
+    ],
+    ids=[
+        "absolute_trial",
+        "relative_trial",
+        "record",
+        "record_objective_among_default_references",
+        "record_reference_written_twice",
+    ],
 )
 def test_purpose_and_objective_decide_what_is_scored(
     prepare_variant: PrepareVariant,
@@ -684,22 +688,6 @@ def test_purpose_and_objective_decide_what_is_scored(
     assert set(summary["metric"]) == metrics
 
 
-@pytest.mark.parametrize("window", ["validation", "test"])
-def test_a_record_call_keeps_exactly_its_windows_selection(
-    prepare_variant: PrepareVariant, window: str
-) -> None:
-    """Checked on the folds returned: every origin would satisfy a check of "all"."""
-    prepared = prepare_variant({})
-    selection = prepared.fold_artifact_origins[window]
-
-    evaluation = evaluate_configuration(
-        prepared, sampled=_SAMPLED, window=window, purpose="record"
-    )
-
-    assert len(selection) < len(_origins(prepared, window))
-    assert set(evaluation.backtest.fold_artifacts) == selection
-
-
 def test_a_trial_keeps_no_fold_artifacts_even_under_all(
     prepare_variant: PrepareVariant,
 ) -> None:
@@ -715,25 +703,20 @@ def test_a_trial_keeps_no_fold_artifacts_even_under_all(
 
 
 @pytest.mark.parametrize(
-    ("edits", "call", "match"),
+    ("call", "match"),
     [
-        ({}, {"window": "holdout"}, "window 'holdout' is not one of this study's"),
-        ({"test_periods": None}, {"window": "test"}, "window 'test' is not one of"),
-        ({}, {"window": "test"}, "A trial on the test window"),
-        ({}, {"purpose": "final"}, "purpose must be one of"),
+        ({"window": "test"}, "A trial on the test window"),
+        ({"purpose": "final"}, "purpose must be one of"),
     ],
-    ids=["unknown_window", "no_test_window", "trial_on_test", "unknown_purpose"],
+    ids=["trial_on_test", "unknown_purpose"],
 )
 def test_a_call_no_study_runs_is_refused(
-    prepare_variant: PrepareVariant,
-    edits: dict[str, Any],
-    call: dict[str, Any],
-    match: str,
+    prepare_variant: PrepareVariant, call: dict[str, Any], match: str
 ) -> None:
     """Refused before any fit, naming what was wrong."""
     with pytest.raises(ValueError, match=match):
         evaluate_configuration(
-            prepare_variant(edits),
+            prepare_variant({}),
             **(
                 {"sampled": _SAMPLED, "window": "validation", "purpose": "trial"} | call
             ),
@@ -803,7 +786,7 @@ def test_two_sampled_values_give_the_objectives_of_their_own_forecasts(
                 challenger_ms=direct.monthly_series,
                 calendar_df=prepared.calendar,
                 challenger_model=prepared.config.model.name,
-                tier_labels=tuple(prepared.tiering.tier_labels),
+                tier_labels=tuple(prepared.config.tiering.tier_labels),
                 metric_names=(prepared.config.objective.metric,),
                 benchmark=None,
             ).summary_metrics,

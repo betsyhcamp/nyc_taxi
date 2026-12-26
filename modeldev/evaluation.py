@@ -1,13 +1,19 @@
 """Prepare a study's inputs once, then backtest configurations against them."""
 
-import copy
 import dataclasses
 import functools
+import inspect
 import math
+import sys
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
 import pandas as pd
+from tsbricks.runner import dynamic_import
 
 from modeldev._train import (
     GLOBAL_TIER,
@@ -19,11 +25,10 @@ from modeldev._train import (
     EvaluateOutputs,
     EvaluationPeriods,
     MalformedForecastError,
-    Tiering,
-    Weighting,
     _check_cross_field,
     _check_no_dropped_keys,
     _deep_merge,
+    _require_written_model,
     compute_backtest_outputs,
     compute_evaluate_outputs,
     derive_start_months,
@@ -33,8 +38,13 @@ from modeldev._train import (
     merge_configs,
     trim_to_allowlist,
 )
-from modeldev.resolved_study import ResolvedStudy, canonical_json, study_content
-from modeldev.study_config import BLOCKS, StudyConfig, StudyModel
+from modeldev.study_config import (
+    BLOCKS,
+    StudyConfig,
+    StudyModel,
+    require_the_fit_bound,
+    resolve_study,
+)
 
 # What the study's code reads off the calendar: the backtest and evaluate read ds,
 # fiscal_year_month and origin_month_fraction_elapsed; enumerate_origins all five.
@@ -63,10 +73,6 @@ class PreparedStudy:
     """
 
     config: StudyConfig
-    data_layer: dict[str, Any]
-    backtest_layer: dict[str, Any]
-    tiering: Tiering
-    weighting: Weighting
     horizon_weights: dict[str, float]  # normalized, from the resolved study
     panel: pd.DataFrame
     calendar: pd.DataFrame
@@ -90,15 +96,6 @@ class Evaluation:
     # forecast_origin_date, horizon, predicted_fiscal_year_month, value,
     # weeks_actualized, weeks_in_month
     per_origin: pd.DataFrame
-
-
-def _require_the_resolved_pair(config: StudyConfig, study: dict[str, Any]) -> None:
-    """Canonical JSON, as the hash: ``==`` on two dumps fails for equal ``NaN``s."""
-    if canonical_json(study) != canonical_json(study_content(config)):
-        raise ValueError(
-            "resolved.content['study'] is not this study config's: resolve the "
-            "config being prepared."
-        )
 
 
 def _named_features(config: StudyConfig) -> list[str]:
@@ -132,6 +129,12 @@ def _require_features_present(
                 raise ValueError(
                     f"{block}.features.exog_features names {feature!r}, a column of "
                     f"{where}; a feature must be a column of exactly one. {columns}."
+                )
+            if block == "benchmark" and holders == ["inputs.additional_exog"]:
+                raise ValueError(
+                    f"benchmark.features.exog_features names {feature!r}, a column of "
+                    "inputs.additional_exog, which each study sets for itself; the "
+                    "group's benchmark may name calendar features only."
                 )
 
 
@@ -236,21 +239,25 @@ def _hyperparameters(settings: StudyModel, sampled: dict[str, Any]) -> dict[str,
 
 
 def _config_parts(
-    data_layer: dict[str, Any],
-    backtest_layer: dict[str, Any],
-    fit_predict_callable: str,
-    hyperparameters: dict[str, Any],
+    config: StudyConfig,
+    block: Block,
+    sampled: dict[str, Any],
     pairs: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], ...]:
-    """What ``merge_configs`` composes, the later winning: Train's two layers, then
-    the block's model and the call's origins."""
+    """What ``merge_configs`` composes, the later winning: the protocol's data and
+    backtest blocks, then the block's model and the call's origins."""
+    settings: StudyModel = getattr(config, block)
     return (
-        {"data": data_layer},
-        backtest_layer,
+        {"data": config.data},
+        {
+            "cross_validation": config.cross_validation,
+            "evaluation": config.evaluation,
+            "aggregation": config.aggregation,
+        },
         {
             "model": {
-                "fit_predict_callable": fit_predict_callable,
-                "hyperparameters": hyperparameters,
+                "fit_predict_callable": settings.fit_predict_callable,
+                "hyperparameters": _hyperparameters(settings, sampled),
             },
             "cross_validation": {"forecast_origins": pairs},
         },
@@ -258,9 +265,7 @@ def _config_parts(
 
 
 def _fold_selections(
-    policy: str | list,
-    window_origins: dict[str, frozenset[pd.Timestamp]],
-    spine: pd.DataFrame,
+    policy: str | list, window_origins: dict[str, frozenset[pd.Timestamp]]
 ) -> dict[str, FoldSelection]:
     """The study's ``fold_artifacts`` policy applied to each window's own origins;
     an empty selection is None."""
@@ -268,17 +273,6 @@ def _fold_selections(
         return dict.fromkeys(window_origins)
     if policy == "all":
         return dict.fromkeys(window_origins, "all")
-    if policy == "last":
-        return {window: frozenset({max(o)}) for window, o in window_origins.items()}
-    if policy == "last_per_month":
-        return {
-            window: frozenset(
-                spine[spine["forecast_origin_date"].isin(list(origins))]
-                .groupby("target_month")["forecast_origin_date"]
-                .max()
-            )
-            for window, origins in window_origins.items()
-        }
     requested = {pd.Timestamp(day) for day in policy}
     unknown = sorted(requested.difference(*window_origins.values()))
     if unknown:
@@ -294,7 +288,6 @@ def _fold_selections(
 
 def prepare_study(
     config: StudyConfig,
-    resolved: ResolvedStudy,
     panel: pd.DataFrame,
     calendar: pd.DataFrame,
     additional_exog: pd.DataFrame | None,
@@ -303,34 +296,27 @@ def prepare_study(
     first fit: its windows, origins and fold selections. Then preflight the model,
     and backtest the benchmark on each window.
 
-    ``resolved`` must be this config's, so what runs is what was hashed.
-
     Args:
         config: The validated study.
-        resolved: ``resolve_study`` of ``config``.
         panel: The weekly panel, ``unique_id``, ``ds`` and ``y`` at least.
         calendar: The fiscal calendar, holding the five columns the code reads
             and every calendar feature either block names.
         additional_exog: The additional exogenous file, or None.
 
     Raises:
-        ValueError: If ``resolved`` is another config's; if a named feature is a
-            column of no input or of both; on a missing input column; if a window's
-            months cannot be derived or its origins built; if validation does not end
-            before test begins; if the panel starts after validation's earliest
-            origin; if the protocol's backtest blocks hold a key the backtest
-            config would discard; if ``fold_artifacts`` names a date that is no origin;
-            if the model fails its preflight (``run_preflight``); or if the
-            benchmark's backtest fails, or a declared benchmark fit receives other
-            settings (``backtest_the_benchmark_on_validation``).
+        ValueError: If a named feature is a column of no input or of both; on a
+            missing input column; if a window's months cannot be derived or its
+            origins built; if validation does not end before test begins; if the
+            panel starts after validation's earliest origin; if the protocol's
+            backtest blocks hold a key the backtest config would discard; if
+            ``fold_artifacts`` names a date that is no origin; if the model fails its
+            preflight (``run_preflight``); or if the benchmark's backtest fails.
 
     Returns:
         PreparedStudy: The trimmed inputs and the study's fixed choices.
     """
-    # Copies, so a caller editing either later cannot change what the study runs.
+    # A copy, so a caller editing the config later cannot change what the study runs.
     config = config.model_copy(deep=True)
-    content = copy.deepcopy(resolved.content)
-    _require_the_resolved_pair(config, content["study"])
     _require_features_present(config, calendar, additional_exog)
     panel, calendar, additional_exog = _trimmed_inputs(
         config, panel, calendar, additional_exog
@@ -362,18 +348,7 @@ def prepare_study(
         )
     _require_history_at_the_first_origin(panel, pairs)
 
-    backtest_layer = {
-        "cross_validation": config.cross_validation,
-        "evaluation": config.evaluation,
-        "aggregation": config.aggregation,
-    }
-    parts = _config_parts(
-        config.data,
-        backtest_layer,
-        config.model.fit_predict_callable,
-        _hyperparameters(config.model, {}),
-        list(pairs["validation"]),
-    )
+    parts = _config_parts(config, "model", {}, list(pairs["validation"]))
     _check_no_dropped_keys(
         functools.reduce(_deep_merge, parts, {}),
         merge_configs(*parts),
@@ -390,66 +365,153 @@ def prepare_study(
 
     prepared = PreparedStudy(
         config=config,
-        data_layer=config.data,
-        backtest_layer=backtest_layer,
-        tiering=config.tiering,
-        weighting=config.weighting,
-        horizon_weights=content["objective"]["horizon_weights"],
+        horizon_weights=resolve_study(config)["objective"]["horizon_weights"],
         panel=panel,
         calendar=calendar,
         additional_exog=additional_exog,
         start_months=start_months,
         pairs=pairs,
-        fold_artifact_origins=_fold_selections(
-            config.fold_artifacts, window_origins, spine
-        ),
+        fold_artifact_origins=_fold_selections(config.fold_artifacts, window_origins),
         origin_spine=spine,
         benchmark_monthly_series={},
     )
-    # Imported here: preflight imports _backtest from this module.
-    from modeldev.preflight import backtest_the_benchmark_on_validation, run_preflight
-
     # First, so a model that cannot run fails before any benchmark fit.
     run_preflight(prepared)
-    # Validation before test, so a benchmark refusing its settings fails before any
-    # test fit.
-    series = {"validation": backtest_the_benchmark_on_validation(prepared)}
-    if "test" in pairs:
-        series["test"] = _backtest(
+    # Validation first: in another order a benchmark sharing state across calls, such
+    # as a seeded random stream, would score validation differently.
+    series = {
+        window: _backtest(
             prepared,
             block="benchmark",
             sampled={},
-            window="test",
+            window=window,
             origins=None,
             return_fold_artifacts=None,
+        ).monthly_series
+        for window in ("validation", "test")
+        if window in pairs
+    }
+    return dataclasses.replace(prepared, benchmark_monthly_series=series)
+
+
+def _differs(received: Any, expected: Any) -> bool:
+    """Whether a setting reached the fit changed. Identity first, so an unchanged NaN
+    is equal; a comparison that raises counts as changed, since a wrapper catching the
+    error could retry with the study's settings only while observed."""
+    try:
+        return not (received is expected or received == expected)
+    except Exception:
+        return True
+
+
+@contextmanager
+def _forwarding_check(model: StudyModel, expected: dict[str, Any]) -> Iterator[None]:
+    """While the body runs, an observer replaces the declared fit in its wrapper's
+    module and compares each call's settings with ``expected`` on entry, so an edit
+    made after the call is the fit's own. Then refuse a fit never called or any call
+    that differed."""
+    if model.fit_callable is None:
+        yield
+        return
+    wrapper = dynamic_import(model.fit_predict_callable)
+    fit = dynamic_import(model.fit_callable)
+    # Again here: a fit module reloaded since load would otherwise be checked, then
+    # left bound where the wrapper's module held the old fit.
+    require_the_fit_bound("model", model, wrapper, fit)
+    module, signature = sys.modules[wrapper.__module__], inspect.signature(fit)
+    calls: list[dict[str, list[str]]] = []
+
+    def _observer(*args: Any, **kwargs: Any) -> Any:
+        # No defaults applied, so a withheld setting equal to its default is missing.
+        received = signature.bind(*args, **kwargs).arguments
+        received = {
+            k: v for k, v in received.items() if k not in ("train_df", "exog_df")
+        }
+        calls.append(
+            {
+                "missing": sorted(expected.keys() - received.keys()),
+                "added": sorted(received.keys() - expected.keys()),
+                "changed": sorted(
+                    key
+                    for key in expected.keys() & received.keys()
+                    if _differs(received[key], expected[key])
+                ),
+            }
         )
-    return dataclasses.replace(
-        prepared,
-        benchmark_monthly_series={
-            window: outputs.monthly_series for window, outputs in series.items()
-        },
-    )
+        return fit(*args, **kwargs)
 
-
-def _narrowed_pairs(
-    pairs: tuple[dict[str, Any], ...],
-    window: str,
-    origins: frozenset[pd.Timestamp] | None,
-) -> list[dict[str, Any]]:
-    """A window's pairs, narrowed to ``origins`` when given, each of which must be
-    one of the window's."""
-    if origins is None:
-        return list(pairs)
-    if not origins:
-        raise ValueError("origins is empty; name an origin, or pass None.")
-    known = _origins(pairs)
-    unknown = sorted((o for o in origins if o not in known), key=str)
-    if unknown:
+    setattr(module, fit.__name__, _observer)
+    try:
+        yield
+    finally:
+        setattr(module, fit.__name__, fit)
+    if not calls:
         raise ValueError(
-            f"origins names {unknown[:5]}, which are not origins of the {window} "
-            "window. Origins must be pd.Timestamp: a date or a string never matches."
+            f"model.fit_predict_callable {model.fit_predict_callable!r} never called "
+            f"model.fit_callable {model.fit_callable!r} through its module global, so "
+            "no setting is known to reach the fit."
         )
-    return [pair for pair in pairs if pd.Timestamp(pair["origin"]) in origins]
+    for number, call in enumerate(calls, start=1):
+        if any(call.values()):
+            raise ValueError(
+                f"model.fit_callable {model.fit_callable!r} received other settings "
+                f"than the study's on call {number} of {len(calls)}: missing "
+                f"{call['missing']}, added {call['added']}, changed {call['changed']}. "
+                f"model.fit_predict_callable {model.fit_predict_callable!r} must pass "
+                "on exactly what it is given."
+            )
+
+
+def _require_a_saved_model(model_obj: Any, save_path: str) -> None:
+    """Save into an empty temporary directory, as Train's final fit saves."""
+    if model_obj is None:
+        raise ValueError(
+            f"model.save_callable {save_path!r} is declared, but "
+            "model.fit_predict_callable returned no model to save."
+        )
+    with tempfile.TemporaryDirectory() as directory:
+        dynamic_import(save_path)(model_obj, Path(directory))
+        try:
+            _require_written_model(Path(directory))
+        except ValueError as error:
+            raise ValueError(f"model.save_callable {save_path!r}: {error}") from error
+
+
+def run_preflight(prepared: PreparedStudy) -> None:
+    """Run the model on the whole panel at validation's earliest origin, each
+    searched parameter at its lower bound, and check what a study relies on.
+
+    A declared fit must receive exactly the study's settings on every call of that
+    fold, and a declared save callable must write the model, whatever the study's
+    ``fold_artifacts``.
+
+    Args:
+        prepared: The study, prepared up to its fold selections.
+
+    Raises:
+        ValueError: If the fold fails, its forecast malformed included; if the
+            wrapper's module no longer binds its declared fit, never calls it
+            through that global, or a call receives other settings; or if a
+            declared save callable gets no model or writes nothing.
+    """
+    model = prepared.config.model
+    search = prepared.config.search
+    space = search.space if search is not None else {}
+    sampled = {name: bounds.low for name, bounds in space.items()}
+    origin = min(_origins(prepared.pairs["validation"]))
+    with _forwarding_check(model, _hyperparameters(model, sampled)):
+        outputs = _backtest(
+            prepared,
+            block="model",
+            sampled=sampled,
+            window="validation",
+            origins=frozenset({origin}),
+            return_fold_artifacts="all" if model.save_callable else None,
+        )
+    if model.save_callable is not None:
+        _require_a_saved_model(
+            outputs.fold_artifacts[origin].model, model.save_callable
+        )
 
 
 def _composed_config(
@@ -459,16 +521,7 @@ def _composed_config(
     pairs: list[dict[str, Any]],
 ) -> Any:
     """The backtest config a block runs with on ``pairs``; a record saves the same."""
-    settings: StudyModel = getattr(prepared.config, block)
-    return merge_configs(
-        *_config_parts(
-            prepared.data_layer,
-            prepared.backtest_layer,
-            settings.fit_predict_callable,
-            _hyperparameters(settings, sampled),
-            pairs,
-        )
-    )
+    return merge_configs(*_config_parts(prepared.config, block, sampled, pairs))
 
 
 def _backtest(
@@ -480,19 +533,34 @@ def _backtest(
     origins: frozenset[pd.Timestamp] | None,
     return_fold_artifacts: FoldSelection,
 ) -> BacktestOutputs:
-    """One block's backtest over a window's origins, refusing malformed forecasts."""
+    """One block's backtest over a window's origins, or those of them in ``origins``,
+    refusing malformed forecasts."""
     settings: StudyModel = getattr(prepared.config, block)
-    pairs = _narrowed_pairs(prepared.pairs[window], window, origins)
+    pairs = list(prepared.pairs[window])
+    if origins is not None:
+        pairs = [pair for pair in pairs if pd.Timestamp(pair["origin"]) in origins]
+        # A window's origins are unique, so fewer pairs means an origin matched none.
+        if len(pairs) < len(origins):
+            unmatched = sorted(origins - _origins(tuple(pairs)), key=str)
+            raise ValueError(
+                f"origins names {unmatched[:5]}, which are not origins of the "
+                f"{window} window. Origins must be pd.Timestamp: a date or a string "
+                "never matches."
+            )
     cfg = _composed_config(prepared, block, sampled, pairs)
     _check_cross_field(cfg)
     try:
         return compute_backtest_outputs(
             cfg=cfg,
-            tiering=prepared.tiering,
-            weighting=prepared.weighting,
+            tiering=prepared.config.tiering,
+            weighting=prepared.config.weighting,
             ts_df=prepared.panel,
             calendar_df=prepared.calendar,
-            additional_exog_df=prepared.additional_exog,
+            # The file sets the exogenous frame's rows, so the model's file features
+            # would change the benchmark's; it names calendar features only.
+            additional_exog_df=(
+                None if block == "benchmark" else prepared.additional_exog
+            ),
             exog_features=tuple(settings.features.exog_features),
             malformed_forecasts="refuse",
             return_fold_artifacts=return_fold_artifacts,
@@ -505,16 +573,11 @@ def _backtest(
 
 
 def _require_a_call(
-    prepared: PreparedStudy,
     window: str,
     origins: frozenset[pd.Timestamp] | None,
     purpose: str,
 ) -> None:
     """Refuse a call no study runs, before any fit."""
-    if window not in prepared.pairs:
-        raise ValueError(
-            f"window {window!r} is not one of this study's, {list(prepared.pairs)}."
-        )
     if purpose not in _PURPOSES:
         raise ValueError(f"purpose must be one of {list(_PURPOSES)}, got {purpose!r}.")
     if purpose == "trial" and window == "test":
@@ -606,15 +669,15 @@ def evaluate_configuration(
         purpose: ``"trial"`` or ``"record"``.
 
     Raises:
-        ValueError: On an unknown window or purpose; on a trial on the test
-            window; on ``origins`` with a record call; on an empty subset or an
-            origin outside the window; if the backtest fails, a malformed forecast
-            included; or if a weighted horizon has no row or a non-finite value.
+        ValueError: On an unknown purpose; on a trial on the test window; on
+            ``origins`` with a record call; on an empty subset or an origin outside
+            the window; if the backtest fails, a malformed forecast included; or if
+            a weighted horizon has no row or a non-finite value.
 
     Returns:
         Evaluation: The backtest, its scores, the objective and the per-origin rows.
     """
-    _require_a_call(prepared, window, origins, purpose)
+    _require_a_call(window, origins, purpose)
     config = prepared.config
     record = purpose == "record"
     backtest = _backtest(
@@ -638,8 +701,11 @@ def evaluate_configuration(
         challenger_ms=backtest.monthly_series,
         calendar_df=prepared.calendar,
         challenger_model=config.model.name,
-        tier_labels=tuple(prepared.tiering.tier_labels),
-        metric_names=(metric, *config.reference_metrics) if record else (metric,),
+        tier_labels=tuple(prepared.config.tiering.tier_labels),
+        # The objective once, though the reference metrics may name it too.
+        metric_names=tuple(dict.fromkeys((metric, *config.reference_metrics)))
+        if record
+        else (metric,),
         benchmark=benchmark,
     )
     objective, by_horizon = _objective(

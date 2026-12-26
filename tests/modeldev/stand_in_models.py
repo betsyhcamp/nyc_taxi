@@ -8,11 +8,11 @@ import functools
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import pandas as pd
 
 RECEIVED: list[dict[str, Any]] = []
-"""What each ``logging_fit_predict`` call received; a test resets it."""
+"""What each ``logging_fit_predict`` or ``workday_fit_predict`` call received; a test
+resets it."""
 
 
 def _hold(levels: pd.DataFrame, horizon: int, freq: str) -> pd.DataFrame:
@@ -126,43 +126,6 @@ def mean_fit_predict(
     return _hold(_mean_levels(train_df), horizon, freq)
 
 
-def mean_fit(
-    train_df: pd.DataFrame,
-    freq: str,
-    exog_df: pd.DataFrame | None = None,
-    alpha: float = 0.0,
-) -> pd.DataFrame:
-    """A strict benchmark fit: each series' last week and training mean times
-    ``1 + alpha``."""
-    levels = _mean_levels(train_df)
-    return levels.assign(y=levels["y"] * (1 + alpha))
-
-
-def delegating_mean_fit_predict(
-    train_df: pd.DataFrame,
-    horizon: int,
-    freq: str,
-    future_x_df: pd.DataFrame | None = None,
-    **hyperparameters: Any,
-) -> pd.DataFrame:
-    """Hands ``mean_fit`` exactly what it is given, then holds each level."""
-    levels = mean_fit(train_df, freq, exog_df=future_x_df, **hyperparameters)
-    return _hold(levels, horizon, freq)
-
-
-def withholding_mean_fit_predict(
-    train_df: pd.DataFrame,
-    horizon: int,
-    freq: str,
-    future_x_df: pd.DataFrame | None = None,
-    **hyperparameters: Any,
-) -> pd.DataFrame:
-    """Logs its last training week in ``RECEIVED``, then calls ``mean_fit`` without
-    its settings."""
-    RECEIVED.append({"last_ds": train_df["ds"].max()})
-    return _hold(mean_fit(train_df, freq, exog_df=future_x_df), horizon, freq)
-
-
 def workday_fit_predict(
     train_df: pd.DataFrame,
     horizon: int,
@@ -170,10 +133,12 @@ def workday_fit_predict(
     future_x_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """``mean_fit_predict``, raising unless handed exactly the ``count_workdays``
-    feature."""
+    feature, and logging the exogenous frame's keys in ``RECEIVED``."""
     columns = None if future_x_df is None else sorted(future_x_df.columns)
     if columns != ["count_workdays", "ds", "unique_id"]:
         raise ValueError(f"handed exogenous columns {columns}")
+    keys = zip(future_x_df["unique_id"], future_x_df["ds"], strict=True)
+    RECEIVED.append({"exog_keys": set(keys)})
     return mean_fit_predict(train_df, horizon, freq)
 
 
@@ -243,28 +208,6 @@ def lag_counting_fit_predict(
     return forecast
 
 
-def history_bound_fit_predict(
-    train_df: pd.DataFrame,
-    horizon: int,
-    freq: str,
-    future_x_df: pd.DataFrame | None = None,
-    lags: list[int] | None = None,
-    alpha: float = 0.1,
-    depth: int = 3,
-    n_jobs: int = 1,
-) -> pd.DataFrame:
-    """Each series' last value, or, given no history, an empty forecast."""
-    if train_df.empty:
-        return pd.DataFrame(
-            {
-                "unique_id": pd.Series(dtype=object),
-                "ds": pd.Series(dtype="datetime64[ns]"),
-                "ypred": pd.Series(dtype=float),
-            }
-        )
-    return _repeat_last(train_df, horizon, freq)
-
-
 def omitting_fit_predict(
     train_df: pd.DataFrame,
     horizon: int,
@@ -316,10 +259,31 @@ def hardcoding_fit_predict(
     future_x_df: pd.DataFrame | None = None,
     **hyperparameters: Any,
 ) -> pd.DataFrame:
-    """Calls ``delegating_fit`` with ``n_jobs=True`` hardcoded over the study's."""
+    """Calls ``delegating_fit`` with ``n_jobs=8`` hardcoded over the study's."""
     delegating_fit(
-        train_df, freq, exog_df=future_x_df, **hyperparameters | {"n_jobs": True}
+        train_df, freq, exog_df=future_x_df, **hyperparameters | {"n_jobs": 8}
     )
+    return _repeat_last(train_df, horizon, freq)
+
+
+def comparison_retrying_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+    **hyperparameters: Any,
+) -> pd.DataFrame:
+    """Calls ``delegating_fit`` with an index of other lags, retrying with the study's
+    on a ``ValueError``, such as comparing that index with a list raises."""
+    try:
+        delegating_fit(
+            train_df,
+            freq,
+            exog_df=future_x_df,
+            **hyperparameters | {"lags": pd.Index([1, 2])},
+        )
+    except ValueError:
+        delegating_fit(train_df, freq, exog_df=future_x_df, **hyperparameters)
     return _repeat_last(train_df, horizon, freq)
 
 
@@ -373,21 +337,6 @@ def faithful_appending_fit_predict(
 ) -> pd.DataFrame:
     """Hands ``lag_appending_fit`` exactly what it is given."""
     lag_appending_fit(train_df, freq, exog_df=future_x_df, **hyperparameters)
-    return _repeat_last(train_df, horizon, freq)
-
-
-def numpy_depth_fit_predict(
-    train_df: pd.DataFrame,
-    horizon: int,
-    freq: str,
-    future_x_df: pd.DataFrame | None = None,
-    **hyperparameters: Any,
-) -> pd.DataFrame:
-    """Hands ``delegating_fit`` its ``depth`` as a numpy integer."""
-    depth = np.int64(hyperparameters["depth"])
-    delegating_fit(
-        train_df, freq, exog_df=future_x_df, **hyperparameters | {"depth": depth}
-    )
     return _repeat_last(train_df, horizon, freq)
 
 

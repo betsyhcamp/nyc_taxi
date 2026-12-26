@@ -38,16 +38,12 @@ from fcstnyctaxi.schemas.config.train import (
 )
 from fcstnyctaxi.schemas.run_outputs import JOIN_KEYS, PANEL_REQUIRED_COLUMNS
 
-TRAIN_MODELS_HOME = "fcstnyctaxi.models"
-"""The package holding Train's callables on the pipeline contract."""
-
 __all__ = [
     "GLOBAL_TIER",
     "JOIN_KEYS",
     "METRIC_NAMES",
     "PANEL_REQUIRED_COLUMNS",
     "RELATIVE_METRIC_FNS",
-    "TRAIN_MODELS_HOME",
     "BacktestOutputs",
     "Benchmark",
     "EvaluateOutputs",

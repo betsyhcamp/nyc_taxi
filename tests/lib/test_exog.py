@@ -282,18 +282,20 @@ def test_a_feature_in_no_frame_raises_naming_the_frames_given(
         )
 
 
+@pytest.mark.parametrize("with_file", [False, True], ids=["no_file", "with_file"])
 @pytest.mark.parametrize("key", JOIN_KEYS)
 def test_a_join_key_named_as_a_feature_raises(
     rectangular_panel: pd.DataFrame,
     calendar_df: pd.DataFrame,
     additional_exog_df: pd.DataFrame,
     key: str,
+    with_file: bool,
 ) -> None:
     """Keys are columns given, so a missing-feature message would mislead."""
+    file = additional_exog_df if with_file else None
+
     with pytest.raises(ValueError, match=f"join key '{key}'"):
-        build_exog_frame(
-            rectangular_panel, calendar_df, additional_exog_df, exog_features=(key,)
-        )
+        build_exog_frame(rectangular_panel, calendar_df, file, exog_features=(key,))
 
 
 def test_a_feature_in_both_frames_raises(
@@ -463,46 +465,32 @@ def test_without_a_file_a_feature_only_the_file_carries_raises(
         build_exog_frame(rectangular_panel, calendar_df, None, exog_features=_FEATURES)
 
 
-def test_without_a_file_a_repeated_calendar_date_raises(
-    rectangular_panel: pd.DataFrame, calendar_df: pd.DataFrame
+@pytest.mark.parametrize(
+    ("disabled", "message"),
+    [
+        ((), "repeats ds"),
+        (("_require_unique_calendar_dates",), "duplicate key row"),
+        (
+            ("_require_unique_calendar_dates", "_require_unique_exog_keys"),
+            "changed the panel",
+        ),
+    ],
+    ids=["repeated_calendar_date", "duplicate_assembled_key", "changed_row_count"],
+)
+def test_without_a_file_a_repeated_calendar_date_raises_at_each_check(
+    rectangular_panel: pd.DataFrame,
+    calendar_df: pd.DataFrame,
+    monkeypatch: pytest.MonkeyPatch,
+    disabled: tuple[str, ...],
+    message: str,
 ) -> None:
     """The grid takes its dates from the calendar, so a repeat doubles a row."""
-    duplicated = pd.concat([calendar_df, calendar_df.iloc[[2]]], ignore_index=True)
-
-    with pytest.raises(ValueError, match="repeats ds"):
-        build_exog_frame(
-            rectangular_panel, duplicated, None, exog_features=_CALENDAR_FEATURES
-        )
-
-
-def test_without_a_file_a_duplicate_assembled_key_raises(
-    rectangular_panel: pd.DataFrame,
-    calendar_df: pd.DataFrame,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Reachable only past the calendar check, which sees the same repeat first."""
-    monkeypatch.setattr(
-        "fcstnyctaxi.lib.exog._require_unique_calendar_dates", _accept_anything
-    )
-    duplicated = pd.concat([calendar_df, calendar_df.iloc[[2]]], ignore_index=True)
-
-    with pytest.raises(ValueError, match="duplicate key row"):
-        build_exog_frame(
-            rectangular_panel, duplicated, None, exog_features=_CALENDAR_FEATURES
-        )
-
-
-def test_without_a_file_a_join_that_changes_the_panels_row_count_raises(
-    rectangular_panel: pd.DataFrame,
-    calendar_df: pd.DataFrame,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The backstop behind both key checks, so reachable only past them."""
-    for guard in ("_require_unique_calendar_dates", "_require_unique_exog_keys"):
+    # One repeat reaches each later check only past the earlier ones.
+    for guard in disabled:
         monkeypatch.setattr(f"fcstnyctaxi.lib.exog.{guard}", _accept_anything)
     duplicated = pd.concat([calendar_df, calendar_df.iloc[[2]]], ignore_index=True)
 
-    with pytest.raises(ValueError, match="changed the panel"):
+    with pytest.raises(ValueError, match=message):
         build_exog_frame(
             rectangular_panel, duplicated, None, exog_features=_CALENDAR_FEATURES
         )

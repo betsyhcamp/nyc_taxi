@@ -140,11 +140,14 @@ def _faulty_model_callable(
     horizon: int,
     future_x_df: pd.DataFrame | None = None,
     fault: str = "none",
+    clean_through: pd.Timestamp | None = None,
     **kwargs: Any,
 ) -> pd.DataFrame:
     """The forecast-only fake's forecast, with ``fault`` applied to its first series
-    or to a whole column."""
+    or to a whole column, unless the fold trains no later than ``clean_through``."""
     forecast = _fake_model_callable(train_df, horizon, future_x_df)
+    if clean_through is not None and train_df["ds"].max() <= clean_through:
+        return forecast
     rows = forecast.index[forecast["unique_id"] == forecast["unique_id"].iloc[0]]
     week = pd.Timedelta(weeks=1)
     if fault == "omit_series":
@@ -502,22 +505,18 @@ _ORIGINS = [_WEEKS[index] for index, _ in _TWO_ORIGINS]
 def test_no_fold_artifacts_are_kept_unless_asked(
     ts_df: pd.DataFrame, calendar_df: pd.DataFrame, modeling: TrainModelingConfig
 ) -> None:
-    """Train never opts in, so it holds no models in memory."""
-    outputs = _run_keeping(ts_df, calendar_df, modeling, None)
+    """Train never opts in, so it holds no models in memory; the default is None."""
+    outputs = _run_with_policy(
+        _cfg(_TWO_ORIGINS, "_fake_model_with_artifacts"),
+        ts_df,
+        calendar_df,
+        modeling,
+        "none",
+    )
 
     assert outputs.fold_artifacts is None
     # Self-check: the fake did return artifacts, so None was a choice.
     assert len(_artifacts_returned) == len(_TWO_ORIGINS)
-
-
-def test_all_keeps_every_fold_of_the_call(
-    ts_df: pd.DataFrame, calendar_df: pd.DataFrame, modeling: TrainModelingConfig
-) -> None:
-    """The caller need not restate the origins it already passed."""
-    outputs = _run_keeping(ts_df, calendar_df, modeling, "all")
-
-    assert outputs.fold_artifacts is not None
-    assert set(outputs.fold_artifacts) == set(_ORIGINS)
 
 
 def test_a_frozenset_keeps_exactly_its_origins_whatever_their_unit(
@@ -538,10 +537,12 @@ def test_a_frozenset_keeps_exactly_its_origins_whatever_their_unit(
 def test_the_artifacts_are_the_objects_the_callable_returned(
     ts_df: pd.DataFrame, calendar_df: pd.DataFrame, modeling: TrainModelingConfig
 ) -> None:
-    """No y join and no transform handling: exactly what the model handed back."""
+    """No y join and no transform handling: exactly what the model handed back, for
+    every fold of the call and nothing else."""
     outputs = _run_keeping(ts_df, calendar_df, modeling, "all")
 
     assert outputs.fold_artifacts is not None
+    assert set(outputs.fold_artifacts) == set(_ORIGINS)
     # Self-check: each fold trains up to its own origin, which is how they pair.
     assert [train_end for train_end, _, _ in _artifacts_returned] == _ORIGINS
     for train_end, fitted, model in _artifacts_returned:
@@ -721,6 +722,19 @@ def test_a_forecast_missing_a_column_or_holding_non_numbers_is_refused(
         )
 
     assert f"origin {_WEEKS[7].date()}" in str(error.value)
+
+
+def test_a_fault_on_a_later_fold_is_refused_after_a_clean_first(
+    ts_df: pd.DataFrame, calendar_df: pd.DataFrame, modeling: TrainModelingConfig
+) -> None:
+    """A check of the first fold alone would score the later omission as zero."""
+    cfg = _cfg(_TWO_ORIGINS, fake="_faulty_model_callable")
+    cast(dict, cfg.model.hyperparameters).update(
+        fault="omit_series", clean_through=_WEEKS[7]
+    )
+
+    with pytest.raises(MalformedForecastError, match=f"origin {_WEEKS[11].date()}"):
+        _run_with_policy(cfg, ts_df, calendar_df, modeling, "refuse")
 
 
 def test_a_large_fault_lists_fewer_keys_than_it_counts(
@@ -1423,7 +1437,9 @@ def test_the_impl_passes_what_its_modeling_config_declares(
     def _capture(**kwargs: Any) -> BacktestOutputs:
         for name in ("tiering", "weighting", "exog_features"):
             seen[name] = kwargs[name]
-        return compute_backtest_outputs(**kwargs)
+        outputs = compute_backtest_outputs(**kwargs)
+        seen["fold_artifacts"] = outputs.fold_artifacts
+        return outputs
 
     monkeypatch.setattr(
         "fcstnyctaxi.core.train.backtest_impl.compute_backtest_outputs", _capture
@@ -1433,6 +1449,8 @@ def test_the_impl_passes_what_its_modeling_config_declares(
     assert seen["tiering"] == _TIERING
     assert seen["weighting"] == _WEIGHTING
     assert seen["exog_features"] == ("count_workdays",)
+    # Train keeps no fold's model in memory.
+    assert seen["fold_artifacts"] is None
 
 
 def test_the_impl_scores_a_malformed_forecast_as_before(

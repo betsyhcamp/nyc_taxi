@@ -13,35 +13,33 @@ LocalStudy = Callable[[dict[str, Any]], Path]
 PrepareVariant = Callable[..., PreparedStudy]
 
 
-def test_a_fixed_run_records_each_window_under_one_key(
+def test_a_fixed_run_records_each_window_as_a_record_call_scores_it(
     study_root: Path, local_study: LocalStudy, prepare_variant: PrepareVariant
 ) -> None:
-    """Both records are one study's, scored as an in-memory record call scores."""
+    """Each window gets a finished record, scored as an in-memory record call scores,
+    and the study's inputs record the panel's Feature run."""
     study_file = local_study({"search": None})
 
     study_dir = run_fixed(study_file)
 
-    manifests = [
-        json.loads((study_dir / folder / "manifest.json").read_text())
-        for folder in ("validation", "sealed_test")
-    ]
-    in_memory = evaluate_configuration(
-        prepare_variant({"search": None}),
-        sampled={},
-        window="validation",
-        purpose="record",
-    )
+    prepared = prepare_variant({"search": None})
     log = (study_dir / "study.log").read_text().splitlines()
     named = [
         next(i for i, line in enumerate(log) if text in line)
         for text in (str(study_file), "validation recorded", "test recorded")
     ]
+    sources = json.loads((study_dir / "inputs" / "sources.json").read_text())
     assert study_dir.parent == study_root / "local_outputs" / "dev" / "modeldev"
-    assert manifests[0]["comparable_group"] == manifests[1]["comparable_group"]
-    pd.testing.assert_frame_equal(
-        pd.read_parquet(study_dir / "validation" / "summary_metrics.parquet"),
-        in_memory.scores.summary_metrics,
-    )
+    for window, folder in (("validation", "validation"), ("test", "sealed_test")):
+        in_memory = evaluate_configuration(
+            prepared, sampled={}, window=window, purpose="record"
+        )
+        assert (study_dir / folder / "manifest.json").exists()
+        pd.testing.assert_frame_equal(
+            pd.read_parquet(study_dir / folder / "summary_metrics.parquet"),
+            in_memory.scores.summary_metrics,
+        )
+    assert sources["feature_run_id"] == ["run_1"]
     assert named == sorted(named)
 
 

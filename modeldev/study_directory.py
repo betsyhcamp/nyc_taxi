@@ -15,8 +15,7 @@ import pandas as pd
 
 from modeldev._train import get_project_root_dir, mint_run_id, require_git_hash
 from modeldev.evaluation import PreparedStudy
-from modeldev.resolved_study import ResolvedStudy
-from modeldev.study_config import BLOCKS, StudyConfig, _declared_callables
+from modeldev.study_config import StudyConfig, resolve_study
 
 STUDIES_FOLDER = Path("local_outputs/dev/modeldev")
 """Where studies are written, under the repo root."""
@@ -31,8 +30,9 @@ _SNAPSHOTS = {
 
 
 def _write_code(code: Path, root: Path, config: StudyConfig) -> None:
-    """The commit, the uncommitted diff, each declared callable's module and the
-    dependency files; git ignores untracked files, so the module copies record them."""
+    """The commit, the uncommitted diff, the modules of the callables a study runs and
+    the dependency files; git ignores untracked files, so the module copies record
+    them. No benchmark model is saved, so its save callable is left out."""
     code.mkdir()
     git_hash = require_git_hash(root)
     (code / "git_hash.txt").write_text(f"{git_hash}\n")
@@ -41,12 +41,15 @@ def _write_code(code: Path, root: Path, config: StudyConfig) -> None:
             ["git", "diff", "HEAD"], cwd=root, capture_output=True, check=True
         )
         (code / "diff.patch").write_bytes(diff.stdout)
-    modules = {
-        path.rsplit(".", 1)[0]
-        for block in BLOCKS
-        for path in _declared_callables(config, block).values()
-    }
-    # Named by dotted module, since two homes may hold one file name.
+    paths = (
+        config.model.fit_predict_callable,
+        config.model.fit_callable,
+        config.model.save_callable,
+        config.benchmark.fit_predict_callable,
+        config.benchmark.fit_callable,
+    )
+    modules = {path.rsplit(".", 1)[0] for path in paths if path is not None}
+    # Named by dotted module, since two packages may hold one file name.
     for module in sorted(modules):
         source = inspect.getsourcefile(importlib.import_module(module))
         shutil.copyfile(source, code / f"{module}.py")
@@ -54,15 +57,12 @@ def _write_code(code: Path, root: Path, config: StudyConfig) -> None:
         shutil.copyfile(root / name, code / name)
 
 
-def create_study_directory(
-    study_file: Path, config: StudyConfig, resolved: ResolvedStudy
-) -> Path:
-    """Make a new study's folder, and record its config and code there.
+def create_study_directory(study_file: Path, config: StudyConfig) -> Path:
+    """Make a new study's folder, and record its config, resolved study and code there.
 
     Args:
         study_file: The study file the config was loaded from.
         config: The validated study.
-        resolved: ``resolve_study`` of ``config``.
 
     Raises:
         RuntimeError: If git cannot give the repo root's commit.
@@ -77,9 +77,8 @@ def create_study_directory(
     config_dir.mkdir()
     shutil.copyfile(study_file, config_dir / "study.yaml")
     shutil.copyfile(config.group_protocol, config_dir / "group_protocol.yaml")
-    resolved_json = {"config_hash": resolved.config_hash, "content": resolved.content}
     (config_dir / "resolved_study.json").write_text(
-        json.dumps(resolved_json, sort_keys=True, indent=2) + "\n"
+        json.dumps(resolve_study(config), sort_keys=True, indent=2) + "\n"
     )
     _write_code(study_dir / "code", root, config)
     return study_dir
@@ -123,27 +122,25 @@ def read_inputs(
     return frames, sources
 
 
-def write_sources(study_dir: Path, sources: dict[str, Any]) -> None:
-    """Write ``read_inputs``' sources to ``inputs/sources.json``.
+def write_inputs(
+    study_dir: Path, sources: dict[str, Any], prepared: PreparedStudy
+) -> None:
+    """Write ``inputs/``: ``read_inputs``' sources as ``sources.json``, and the
+    trimmed inputs the study ran on by Train's names.
+
+    Called once preparation succeeds, so a failed preparation leaves no ``inputs/``.
 
     Args:
         study_dir: The study folder.
         sources: ``read_inputs``' second value.
-    """
-    inputs = study_dir / "inputs"
-    inputs.mkdir(exist_ok=True)
-    (inputs / "sources.json").write_text(json.dumps(sources, indent=2) + "\n")
-
-
-def write_snapshots(study_dir: Path, prepared: PreparedStudy) -> None:
-    """Write the trimmed inputs a study ran on under ``inputs/``, by Train's names.
-
-    Args:
-        study_dir: The study folder.
         prepared: ``prepare_study``'s result.
+
+    Raises:
+        FileExistsError: If ``inputs/`` exists.
     """
     inputs = study_dir / "inputs"
-    inputs.mkdir(exist_ok=True)
+    inputs.mkdir()
+    (inputs / "sources.json").write_text(json.dumps(sources, indent=2) + "\n")
     for name, filename in _SNAPSHOTS.items():
         frame = getattr(prepared, name)
         if frame is not None:

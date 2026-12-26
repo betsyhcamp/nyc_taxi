@@ -2,13 +2,12 @@
 
 A study tunes one model's hyperparameters on
 validation months and scores the choice once on test months. A study is defined by two
-files, merged and checked completely before the first fit, then resolved and hashed so
-a resumed study provably runs what it started with.
+files, merged and checked before the first fit.
 
-`study_config.py` holds the schema and loader; `resolved_study.py` the resolved form
-and hash; `evaluation.py` prepares a study and evaluates one configuration;
-`preflight.py` checks the model first; `study_directory.py` and `records.py` write what
-a study did; `run_fixed.py` scores one fixed configuration. Searching is not built yet.
+`study_config.py` holds the schema, the loader and the resolved form; `evaluation.py`
+prepares a study, preflights its model and evaluates one configuration;
+`study_directory.py` and `records.py` write what a study did; `run_fixed.py` scores one
+fixed configuration. Searching is not built yet.
 
 ## Where things live
 
@@ -38,37 +37,38 @@ group protocol and holds the candidate settings. As an illustration, the example
 shows the split.
 
 `load_study_config(path)` loads the study file and the group protocol it names, refuses
-a key written in the wrong file or in neither, and runs every check decidable from the
-files and the code they name. Like Train's loader, it refuses a repeated key, which YAML
-would silently resolve to its last value. A relative path resolves from the folder of
-the file naming it, so the command, a notebook and any working folder read the same
-data.
+a key written in the wrong file or in neither, validates the merged files strictly, and
+checks each block's callables as [Rules](#rules) lists. Like Train's loader, it refuses
+a repeated key, which YAML would silently resolve to its last value. A plain path
+resolves from the folder of the file naming it, so the command, a notebook and any
+working folder read the same data; a URI of any scheme `fsspec` reads is used as
+written.
 
 The group protocol:
 
-| field                                                                           | holds                                                                                                                                                                 |
-| ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `inputs.panel`, `inputs.calendar`                                               | each `gs://<bucket>/<path>` or a local path                                                                                                                           |
-| `data`, `tiering`, `weighting`, `cross_validation`, `evaluation`, `aggregation` | Train's blocks, copied from `base/data.yaml`, `train/modeling.yaml` and `train/backtest.yaml`; `evaluation`'s metrics score no study, but tsbricks requires the block |
-| `validation_periods`, `test_periods`                                            | Train's `EvaluationPeriods`, each listing or deriving its start months: validation months choose hyperparameters; optional test months score the choice once          |
-| `objective`                                                                     | a `metric` falling as error falls, `wape` by default, and required `horizon_weights`, normalized; each origin counts once per horizon                                 |
-| `reference_metrics`                                                             | scored beside the objective, never its metric; `[wrmae_pooled, signed_bias_pooled]` by default                                                                        |
-| `benchmark`                                                                     | the model every comparison is against: a block like the study file's `model`, with no `save_callable`; a benchmark names no features                                  |
-| `storage`                                                                       | `bucket_name`, read only by `task sync-study`                                                                                                                         |
+| field                                                                           | holds                                                                                                                                                                        |
+| ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `inputs.panel`, `inputs.calendar`                                               | each a URI `fsspec` reads, used as written, or a plain path                                                                                                                  |
+| `data`, `tiering`, `weighting`, `cross_validation`, `evaluation`, `aggregation` | Train's blocks, copied from `base/data.yaml`, `train/modeling.yaml` and `train/backtest.yaml`; `evaluation`'s metrics score no study, but tsbricks requires the block        |
+| `validation_periods`, `test_periods`                                            | Train's `EvaluationPeriods`, each listing or deriving its start months: validation months choose hyperparameters; optional test months score the choice once                 |
+| `objective`                                                                     | a `metric` falling as error falls, `wape` by default, and required `horizon_weights`, normalized; each origin counts once per horizon                                        |
+| `reference_metrics`                                                             | scored beside the objective, which a record scores once if listed here too; `[wrmae_pooled, signed_bias_pooled]` by default                                                  |
+| `benchmark`                                                                     | the model every comparison is against: a block like the study file's `model`; its models are never saved, and its features are calendar columns, never the additional file's |
+| `storage`                                                                       | `bucket_name`, read only by `task sync-study`                                                                                                                                |
 
 The study file:
 
 | field                                       | holds                                                                                                                                                                                                                     |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `group_protocol`                            | the group protocol's path, a local file                                                                                                                                                                                   |
-| `inputs.additional_exog`                    | optional; `gs://<bucket>/<path>` or a local path                                                                                                                                                                          |
+| `inputs.additional_exog`                    | optional; a URI `fsspec` reads, used as written, or a plain path                                                                                                                                                          |
 | `model.name`                                | a label for records, matching `[a-z0-9_]+`                                                                                                                                                                                |
 | `model.fit_predict_callable`                | what a backtest fold runs                                                                                                                                                                                                 |
 | `model.fit_callable`, `model.save_callable` | optional and independent; declare the fit when the fit-and-predict callable delegates to one                                                                                                                              |
 | `model.features`                            | `exog_features`, columns the inputs carry, and the feature-engineering arguments such as `lags`                                                                                                                           |
 | `model.fixed_hyperparameters`               | the other fixed values, `freq` among them                                                                                                                                                                                 |
 | `search`                                    | optional: `space`, per tuned name `{type: float or int, low, high, log}`; `sampler`, `tpe`, `random` or `grid` with a required `seed`; `pruner`, `wilcoxon` (the default), `median` or `none`; `n_trials`, 100 by default |
-| `fold_artifacts`                            | which folds keep fitted values and models: `none`, `last`, `last_per_month` (the default), `all`, or a list of dates                                                                                                      |
+| `fold_artifacts`                            | required: which folds keep fitted values and models, `none`, `all`, or a list of origin dates, each named once                                                                                                            |
 
 TPE's `constant_liar`, `multivariate` and `n_startup_trials` are required, since their
 defaults differ between Optuna versions; a seed runs from 0 to `2**32 - 1`.
@@ -80,11 +80,22 @@ is. It is a snapshot: nothing reads Train's config for it.
 
 ## Rules
 
-**Callables follow the pipeline contract** in `src/fcstnyctaxi/models/__init__.py`. One
-outside `fcstnyctaxi.models` or `experimental_models.pipeline` is refused before import.
+**Callables follow the pipeline contract** in `src/fcstnyctaxi/models/__init__.py`;
+[`experimental_models/pipeline/README.md`](../experimental_models/pipeline/README.md) is
+the guide to writing one. `modeldev` trusts the contract and checks only this:
 
-**Each name in one place:** `features`, `fixed_hyperparameters` or `search.space`. The
-callable receiving them must name each and take no `**kwargs`, so a misspelling fails.
+- **A strict endpoint.** Each block's endpoint, its declared fit or else its
+  fit-and-predict callable, takes no `**kwargs`, so a misspelled setting fails.
+- **The binding,** for both blocks. A wrapper's module binds the declared fit's name to
+  the declared fit, so the endpoint checked is the function the wrapper's module would
+  call.
+- **The forwarding check,** for the model only. The preflight's one fold refuses a
+  binding changed since load, and a declared fit never called or called with other
+  settings than the study's. A benchmark's declared fit is not observed.
+- **`future_x_df` is never a setting.** tsbricks passes the exogenous frame under that
+  name, replacing any written value, so a study naming it is refused.
+
+**Each name in one place:** `features`, `fixed_hyperparameters` or `search.space`.
 
 **`n_jobs` is written, or defaults to 1.** It is never searched, and an unwritten one
 whose default isn't 1 is refused, since that model would silently run every thread.
@@ -93,11 +104,15 @@ Run studies side by side only when every `n_jobs` is 1; above 1, one process loa
 XGBoost and LightGBM may not speed LightGBM up. Nothing sets `OMP_NUM_THREADS=1`, which
 caps XGBoost whatever its `n_jobs`.
 
-**The benchmark is a model in another role**, checked as the model is. It declares no
-`save_callable`, and its `name` must differ from `model.name`.
+**The benchmark is a model in another role.** Its models are never saved, so a
+`save_callable` there is ignored; its `name` must differ from `model.name`, and it may
+name calendar features but no column of the additional file, which each study sets for
+itself. It never receives that file, which would otherwise set its exogenous frame's
+rows.
 
-**`freq` is a fixed hyperparameter**, since a callable receives it no other way. `freq`,
-`lags` and `n_jobs` cannot be searched.
+**`freq` is a hyperparameter**, since a callable receives it no other way; Train's
+composition check refuses one other than `data.freq`. `lags` and `n_jobs` cannot be
+searched.
 
 **Each window lists or derives its start months.** A listed `start_months` overrides
 `n_start_months` and `start_month_step`; `null` derives them as Train does: test ends on
@@ -116,32 +131,25 @@ contract when its model moves to `src/fcstnyctaxi/models/`.
 a number is refused anywhere, names and paths included, since XGBoost would fit
 `learning_rate='0.5'` without complaint.
 
-## The resolved study and its hash
+## The resolved study
 
 `resolve_study(config)` builds what a study runs, reading no file: the merged files with
-their defaults, and the normalized horizon weights and averaging rule. The hash,
-`sha256:<hex>` of that content as key-sorted JSON, ignores comments, number spelling
-and key order. It leaves out `search.n_trials`, so a study can be extended, and code
-and library versions, which the study folder records. It holds absolute input paths, so
-moving a checkout changes it. When a resume is refused, `differing_keys` names what
-changed.
-
-Values in `features` and `fixed_hyperparameters` are limited to text, numbers,
-booleans, null, lists and mappings with text keys, so the hash tells every value
-apart; infinities and NaN are recorded as `Infinity` and `NaN`.
-
-A schema change that adds a defaulted field changes every hash, so a study in progress
-refuses to resume after that upgrade: finish it first, or start a new study.
+their defaults, and the normalized horizon weights and averaging rule. It leaves out
+`search.n_trials`, so a study is extended by raising it. Infinities and NaN are kept as
+`Infinity` and `NaN`, apart from null. It holds absolute input paths, and values as JSON
+writes them: integer keys and dates as text, and a set in iteration order;
+`config/study.yaml` and `config/group_protocol.yaml` keep the originals. The study folder
+stores it as `config/resolved_study.json`, keys sorted.
 
 ## Preparing a study and evaluating a configuration
 
-`prepare_study(config, resolved, panel, calendar, additional_exog)` fixes everything a
-study holds constant, in a frozen `PreparedStudy`. It takes Train's blocks from the
-config and refuses a resolved study of another config, so what runs is what was
-hashed. In order, it:
+`prepare_study(config, panel, calendar, additional_exog)` fixes everything a study
+holds constant, in a frozen `PreparedStudy`, from its own copy of the config. In order,
+it:
 
+1. resolves the config for its normalized horizon weights;
 1. refuses a named feature that is a column of no input or of both, listing each
-   input's columns;
+   input's columns, and a benchmark feature that is a column of the additional file;
 1. trims the panel to `unique_id`, `ds` and `y`, the calendar to its five structural
    columns and the named calendar features, and the additional file to its keys and
    the named file features, dropping the file when no named feature comes from it;
@@ -150,14 +158,18 @@ hashed. In order, it:
 1. refuses a panel starting after validation's earliest origin, whose fold would have
    nothing to train on;
 1. refuses a key in the backtest blocks that the backtest config would silently drop;
-1. resolves `fold_artifacts` in each window;
+1. resolves `fold_artifacts` in each window, refusing a date that is no origin;
 1. runs the preflight;
-1. backtests the benchmark once on each window, validation first, since its results
-   depend on nothing a trial changes.
+1. backtests the benchmark once on each window, validation then test, since its results
+   depend on nothing a trial changes; the order keeps a benchmark sharing state across
+   calls scoring as before.
 
-**The preflight** runs the model once on the whole panel at validation's earliest
-origin, each searched parameter at its `low`, so a model that fails, bypasses or
-misfeeds its declared fit, or saves nothing is refused before the benchmark is fitted.
+**The preflight** runs the model's first real fold, on the whole panel at validation's
+earliest origin, each searched parameter at its `low`. With a declared fit, the
+wrapper's module must still bind it, so a fit module reloaded since load is refused,
+and every call of the fit is compared with the study's settings on entry; a fit never
+called, or called with other settings, is refused. A declared save callable must write
+the model, whatever the study keeps. All of this fails before the benchmark is fitted.
 
 `evaluate_configuration(prepared, sampled=..., window=..., origins=..., purpose=...)`
 backtests the model with `sampled`, a value for each searched parameter or `{}` with no
@@ -208,9 +220,12 @@ and is not recorded.
 local_outputs/dev/modeldev/<study_id>/
   study.log
   config/       study.yaml and group_protocol.yaml as written; resolved_study.json
-  code/         git_hash.txt; diff.patch when the tree is dirty; each declared callable's
-                module; pyproject.toml, uv.lock and .python-version
-  inputs/       sources.json, each input's location and byte hash; the inputs as trimmed
+  code/         git_hash.txt; diff.patch when the tree is dirty; the modules of the
+                model's fit-and-predict, fit and save callables and the benchmark's
+                fit-and-predict and fit callables; pyproject.toml, uv.lock and
+                .python-version
+  inputs/       written once preparation succeeds: sources.json, each input's location
+                and byte hash and the panel's feature_run_id; the inputs as trimmed
   validation/   the validation record
   sealed_test/  the test record, when the study has a test window
 ```
@@ -222,14 +237,18 @@ config, the calendar, the benchmark's monthly series, fold artifacts, and
 A fold folder holds only what the callable returned: no `fitted_values.parquet` means
 none were returned, and no `model/` means no save callable.
 
-**The comparable-group key**, each manifest's `comparable_group`, is two hashes.
-`protocol` covers the group protocol less inputs and bucket; `data` covers the windows,
-horizon, `y`'s dtype, and the panel and calendar rows up to the last scored week, so a
-later Feature run splits a group only by moving derived start months or changing those
-rows. To trace a protocol difference, run `differing_keys` on the two
-`config/resolved_study.json` contents; for data, compare start months, then
-`inputs/sources.json`, then the snapshots. The key omits code: when `code/git_hash.txt`
-differs or ends in `-dirty`, compare `code/` before scores.
+**Comparing studies.** Records compare when they share the group protocol, the panel's
+`feature_run_id` and the panel's and calendar's byte hashes, all in
+`inputs/sources.json`, and the start months in each `manifest.json`. Studies differing
+only in the model or its features stay comparable, since the benchmark reads calendar
+features only. When `code/git_hash.txt` differs or ends in `-dirty`, compare `code/`
+before scores.
+
+Every panel a study reads carries a `feature_run_id`, minted with
+`mint_run_id("feature")` (`src/fcstnyctaxi/lib/run_identity.py`) whenever the panel's
+actuals are produced or changed. A prep run that only adds exogenous features writes a
+new additional file and leaves the panel and its id as they are. A fresh id per run can
+only split comparisons, never merge them, and the byte hash catches a reused one.
 
 **Uploading.** `task sync-study STUDY=<study folder>` copies the folder to the same path
 under the group protocol's bucket, every record manifest last, so a manifest in the

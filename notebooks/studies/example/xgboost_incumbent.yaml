@@ -16,4 +16,4 @@ model:
   fixed_hyperparameters:
     {freq: W-SUN, n_jobs: 1, max_depth: 6, learning_rate: 0.05, min_child_weight: 1, n_estimators: 1000}
 
-fold_artifacts: last_per_month
+fold_artifacts: none

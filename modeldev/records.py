@@ -1,105 +1,18 @@
-"""A record's files and its comparable-group key: the contract any producer of
-records follows."""
+"""A record's files: the contract any producer of records follows."""
 
 import dataclasses
 import json
 from datetime import UTC, datetime
-from hashlib import sha256
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
-import pandas as pd
 from tsbricks.runner import dynamic_import
 
 from modeldev._train import save_config
-from modeldev.evaluation import (
-    _CALENDAR_COLUMNS,
-    Evaluation,
-    PreparedStudy,
-    _composed_config,
-)
-from modeldev.resolved_study import ResolvedStudy, study_config_hash
-from modeldev.study_config import GROUP_PROTOCOL_KEYS
+from modeldev.evaluation import Evaluation, PreparedStudy, _composed_config
 
 RECORD_FOLDERS = {"validation": "validation", "test": "sealed_test"}
 """Each window's record folder, under the study folder."""
-
-# The protocol's settings, less where the inputs live and where a study uploads.
-_PROTOCOL_KEYS = tuple(
-    key
-    for key in dict.fromkeys(dotted.split(".")[0] for dotted in GROUP_PROTOCOL_KEYS)
-    if key not in ("inputs", "storage")
-)
-
-
-def _row(values: tuple[Any, ...]) -> str:
-    """Timestamps in ISO form and every other value as ``repr``, tab-separated."""
-    return "\t".join(
-        value.isoformat() if isinstance(value, pd.Timestamp) else repr(value)
-        for value in values
-    )
-
-
-def _data_hash(
-    panel: pd.DataFrame,
-    calendar: pd.DataFrame,
-    start_months: dict[str, tuple[int, ...]],
-    pairs: dict[str, tuple[dict[str, Any], ...]],
-    horizon: int,
-) -> str:
-    """The rows every score reads, up to the last scored week; Python's own text
-    form, since no library promises a stable one."""
-    last = max(
-        pd.Timestamp(pair["origin"]) + pd.Timedelta(weeks=pair["horizon"])
-        for window_pairs in pairs.values()
-        for pair in window_pairs
-    )
-    lines = [
-        f"start_months {window} {' '.join(map(str, start_months[window]))}"
-        for window in sorted(start_months)
-    ]
-    # float32 y holds its float64 widening's values, yet scores differently.
-    lines += [f"horizon {horizon}", f"y_dtype {panel['y'].dtype}"]
-    scored = panel[panel["ds"] <= last].sort_values(["unique_id", "ds"])
-    columns = (scored[c].tolist() for c in ("unique_id", "ds", "y"))
-    lines += map(_row, zip(*columns, strict=True))
-    weeks = calendar[calendar["ds"] <= last].sort_values("ds")
-    columns = (weeks[c].tolist() for c in _CALENDAR_COLUMNS)
-    lines += map(_row, zip(*columns, strict=True))
-    text = "".join(f"{line}\n" for line in lines)
-    return f"sha256:{sha256(text.encode()).hexdigest()}"
-
-
-def comparable_group_key(
-    prepared: PreparedStudy, resolved: ResolvedStudy
-) -> dict[str, str]:
-    """Two hashes that records of one comparable group share: the protocol's and the
-    data's, so a mismatch says which part differs.
-
-    The protocol part covers the group protocol's settings and the averaging rule;
-    the data part, the windows and the panel and calendar rows a score reads. Neither
-    covers input locations, the bucket, or a study's own features and file.
-
-    Args:
-        prepared: ``prepare_study``'s result.
-        resolved: ``resolve_study`` of the prepared config.
-
-    Returns:
-        dict[str, str]: ``{"protocol": "sha256:…", "data": "sha256:…"}``.
-    """
-    study = resolved.content["study"]
-    protocol = {key: study[key] for key in _PROTOCOL_KEYS}
-    protocol["averaging"] = resolved.content["objective"]["averaging"]
-    return {
-        "protocol": study_config_hash(protocol),
-        "data": _data_hash(
-            prepared.panel,
-            prepared.calendar,
-            prepared.start_months,
-            prepared.pairs,
-            prepared.config.validation_periods.forecast_horizon_months,
-        ),
-    }
 
 
 def _write_fold_artifacts(
@@ -125,7 +38,6 @@ def write_record(
     evaluation: Evaluation,
     *,
     window: Literal["validation", "test"],
-    comparable_group: dict[str, str],
     started_at: datetime,
     finished_at: datetime,
 ) -> Path:
@@ -139,7 +51,6 @@ def write_record(
         prepared: ``prepare_study``'s result.
         evaluation: The record call's result on ``window``.
         window: The window scored.
-        comparable_group: ``comparable_group_key`` of the study.
         started_at: When the record call began.
         finished_at: When it ended.
 
@@ -173,7 +84,6 @@ def write_record(
     manifest = {
         "started_at": started_at.astimezone(UTC).isoformat(),
         "finished_at": finished_at.astimezone(UTC).isoformat(),
-        "comparable_group": comparable_group,
         # generate_origins_for_periods deduplicates shared origins, so the composed
         # config cannot give these back.
         "start_months": list(prepared.start_months[window]),

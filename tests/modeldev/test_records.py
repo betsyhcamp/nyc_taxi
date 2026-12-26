@@ -12,96 +12,9 @@ import yaml
 from modeldev import evaluation
 from modeldev._train import compute_backtest_outputs, save_config
 from modeldev.evaluation import PreparedStudy, evaluate_configuration
-from modeldev.records import comparable_group_key, write_record
-from modeldev.resolved_study import resolve_study
+from modeldev.records import write_record
 
 PrepareVariant = Callable[..., PreparedStudy]
-
-# By hand from the shared 4-4-5 calendar starting 2023-01-01: test scores 202505 and
-# 202506, and 202506's last week is 129 weeks in.
-_LAST_SCORED_WEEK = pd.Timestamp("2025-06-22")
-
-
-def _with_y_raised(panel: pd.DataFrame, week: str) -> pd.DataFrame:
-    """The panel with every series' y raised by 1 in one week."""
-    in_week = panel["ds"] == pd.Timestamp(week)
-    assert in_week.any()
-    return panel.assign(y=panel["y"].where(~in_week, panel["y"] + 1.0))
-
-
-def _with_fraction_raised(calendar: pd.DataFrame, week: str) -> pd.DataFrame:
-    """The calendar with origin_month_fraction_elapsed raised by 0.01 in one week."""
-    in_week = calendar["ds"] == pd.Timestamp(week)
-    assert in_week.any()
-    fraction = calendar["origin_month_fraction_elapsed"]
-    return calendar.assign(
-        origin_month_fraction_elapsed=fraction.where(~in_week, fraction + 0.01)
-    )
-
-
-def test_the_key_changes_with_what_a_score_depends_on_and_nothing_else(
-    prepare_variant: PrepareVariant, study_data: Any
-) -> None:
-    """A key missing a scored input merges groups; one holding more splits them."""
-    month_end = study_data.calendar.groupby("fiscal_year_month")["ds"].max()
-    assert month_end[202506] == _LAST_SCORED_WEEK
-    panel, calendar = study_data.panel, study_data.calendar
-    additional = study_data.additional_exog
-    noon = panel["ds"] == pd.Timestamp("2024-12-15")
-    assert noon.any()
-
-    def key(edits: dict[str, Any], **frames: pd.DataFrame) -> dict[str, str]:
-        prepared = prepare_variant(edits, **frames)
-        return comparable_group_key(prepared, resolve_study(prepared.config))
-
-    shared = key({})
-    unchanged = {
-        "model_features": key(
-            {"model.features.exog_features": ["fiscal_month", "week_sin"]}
-        ),
-        "additional_values": key(
-            {}, additional_exog=additional.assign(week_sin=additional["week_sin"] * 2)
-        ),
-        "bucket": key({"storage.bucket_name": "other_bucket"}),
-        "input_location": key(
-            {"inputs.panel": "gs://bucket/dev/feature/run_2/panel.parquet"}
-        ),
-        "y_after_the_last_scored_week": key(
-            {}, panel=_with_y_raised(panel, "2025-06-29")
-        ),
-        # A refreshed Feature run republishes later weeks, which must not split a group.
-        "calendar_after_the_last_scored_week": key(
-            {}, calendar=_with_fraction_raised(calendar, "2025-07-06")
-        ),
-    }
-    data_changed = {
-        "y_before_the_first_origin": key({}, panel=_with_y_raised(panel, "2024-06-02")),
-        "y_in_the_last_test_week": key({}, panel=_with_y_raised(panel, "2025-06-22")),
-        "structural_calendar_column": key(
-            {}, calendar=_with_fraction_raised(calendar, "2025-02-09")
-        ),
-        # Train refuses a panel row no exogenous row matches, so this model names none.
-        "time_of_day": key(
-            {"model.features.exog_features": []},
-            panel=panel.assign(
-                ds=panel["ds"].mask(noon, panel["ds"] + pd.Timedelta(hours=12))
-            ),
-        ),
-    }
-    float32 = panel["y"].astype("float32")
-    widened = key({}, panel=panel.assign(y=float32.astype("float64")))
-    narrow = key({}, panel=panel.assign(y=float32))
-    protocol_setting = key({"tiering.trailing_weeks": 26})
-
-    assert unchanged == dict.fromkeys(unchanged, shared)
-    for name, changed in data_changed.items():
-        assert changed["protocol"] == shared["protocol"], name
-        assert changed["data"] != shared["data"], name
-    assert widened["protocol"] == narrow["protocol"]
-    assert widened["data"] != narrow["data"]
-    assert protocol_setting["protocol"] != shared["protocol"]
-    assert protocol_setting["data"] == shared["data"]
-
 
 # A fixed run's model, returning fitted values and a model the stand-in save writes.
 _FIXED_SAVING = {
@@ -116,13 +29,12 @@ _FINISHED = datetime(2026, 1, 5, 9, 4, tzinfo=UTC)
 def _write(
     study_dir: Path, prepared: PreparedStudy, result: Any, window: str = "validation"
 ) -> Path:
-    """Write the window's record with the study's own key."""
+    """Write the window's record."""
     return write_record(
         study_dir,
         prepared,
         result,
         window=window,
-        comparable_group=comparable_group_key(prepared, resolve_study(prepared.config)),
         started_at=_STARTED,
         finished_at=_FINISHED,
     )
@@ -189,9 +101,6 @@ def test_a_record_reads_back_as_the_evaluation_and_preparation_it_was_given(
         pd.testing.assert_frame_equal(written, fold.fitted_values)
         assert (folder / "model" / "model.txt").read_text() == repr(sorted(fold.model))
     manifest = json.loads((record / "manifest.json").read_text())
-    assert manifest["comparable_group"] == comparable_group_key(
-        prepared, resolve_study(prepared.config)
-    )
     assert manifest["start_months"] == months
     assert manifest["started_at"] == "2026-01-05T09:00:00+00:00"
     assert manifest["finished_at"] == "2026-01-05T09:04:00+00:00"

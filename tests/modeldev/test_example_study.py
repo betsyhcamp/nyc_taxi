@@ -11,7 +11,7 @@ _EXAMPLE_GROUP = get_project_root_dir() / "notebooks" / "studies" / "example"
     ("study_file", "searched"),
     [("xgboost_tuning.yaml", True), ("xgboost_incumbent.yaml", False)],
 )
-def test_each_example_study_file_loads_with_the_shipped_homes(
+def test_each_example_study_file_loads_against_the_shipped_callables(
     study_file: str, searched: bool
 ) -> None:
     """Every check runs against the real callables, so the examples stay copyable."""

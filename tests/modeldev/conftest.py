@@ -12,9 +12,7 @@ import pytest
 import yaml
 
 from fcstnyctaxi.lib.utils import get_project_root_dir
-from modeldev import study_config
 from modeldev.evaluation import PreparedStudy, prepare_study
-from modeldev.resolved_study import resolve_study
 from modeldev.study_config import GROUP_PROTOCOL_KEYS, StudyConfig, load_study_config
 
 # reference_metrics is left to its default, which a test of the defaulted overlap needs.
@@ -27,70 +25,33 @@ benchmark:
   name: stand_in_benchmark
   fit_predict_callable: stand_in_models.mean_fit_predict
   features: {}
-  fixed_hyperparameters:
-    freq: W-SUN
+  fixed_hyperparameters: {freq: W-SUN}
 
-validation_periods:
-  start_months:
-    - 202501
-    - 202502
-    - 202503
-  n_start_months: 3
-  start_month_step: 1
-  forecast_horizon_months: 2
-test_periods:
-  start_months:
-    - 202505
-  n_start_months: 1
-  start_month_step: 1
-  forecast_horizon_months: 2
+validation_periods: {start_months: [202501, 202502, 202503], n_start_months: 3,
+  start_month_step: 1, forecast_horizon_months: 2}
+test_periods: {start_months: [202505], n_start_months: 1, start_month_step: 1,
+  forecast_horizon_months: 2}
 
 objective:
   metric: wape
-  horizon_weights:
-    horizon_1: 1.0
-    horizon_2: 1.0
+  horizon_weights: {horizon_1: 1.0, horizon_2: 1.0}
 
-data:
-  freq: W-SUN
-  id_col: unique_id
-  date_col: ds
-  target_col: y
-tiering:
-  trailing_weeks: 52
-  tier_labels:
-    - very_low
-    - low
-    - middle
-    - high
-    - very_high
-weighting:
-  trailing_weeks: 26
-  dampening: cbrt
+data: {freq: W-SUN, id_col: unique_id, date_col: ds, target_col: y}
+tiering: {trailing_weeks: 52, tier_labels: [very_low, low, middle, high, very_high]}
+weighting: {trailing_weeks: 26, dampening: cbrt}
 
-cross_validation:
-  mode: explicit
+cross_validation: {mode: explicit}
 evaluation:
   native:
     metrics:
-      definitions:
-        - name: mae
-          callable: tsbricks.blocks.metrics.mae
-          type: simple
+      definitions: [{name: mae, callable: tsbricks.blocks.metrics.mae, type: simple}]
   aggregated:
     metrics:
-      definitions:
-        - name: mae
-          callable: tsbricks.blocks.metrics.mae
-          type: simple
-aggregation:
-  calendar_source: null
-  timestamp_col: ds
-  period_col: fiscal_year_month
-  agg_func: sum
+      definitions: [{name: mae, callable: tsbricks.blocks.metrics.mae, type: simple}]
+aggregation: {calendar_source: null, timestamp_col: ds, period_col: fiscal_year_month,
+  agg_func: sum}
 
-storage:
-  bucket_name: bucket
+storage: {bucket_name: bucket}
 """
 
 _STUDY_FILE_YAML = """\
@@ -134,7 +95,7 @@ search:
   pruner: wilcoxon
   n_trials: 20
 
-fold_artifacts: last_per_month
+fold_artifacts: all
 """
 
 
@@ -152,17 +113,7 @@ def study_file_yaml() -> str:
 
 
 @pytest.fixture
-def stand_in_homes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The stand-ins' module among the callable homes."""
-    monkeypatch.setattr(
-        study_config,
-        "CALLABLE_HOMES",
-        (*study_config.CALLABLE_HOMES, "stand_in_models"),
-    )
-
-
-@pytest.fixture
-def load_study_text(tmp_path: Path, stand_in_homes: None) -> Callable[..., StudyConfig]:
+def load_study_text(tmp_path: Path) -> Callable[..., StudyConfig]:
     """Write a study file and its group protocol side by side, and load the study."""
 
     def _load(
@@ -320,14 +271,14 @@ def prepare_variant(
             "calendar": study_data.calendar,
             "additional_exog": study_data.additional_exog,
         } | frames
-        return prepare_study(config, resolve_study(config), **inputs)
+        return prepare_study(config, **inputs)
 
     return _prepare
 
 
 @pytest.fixture
 def local_study(
-    tmp_path: Path, study_data: StudyData, stand_in_homes: None
+    tmp_path: Path, study_data: StudyData
 ) -> Callable[[dict[str, Any]], Path]:
     """The shared study written beside its data as Parquet, edited as ``load_variant``
     edits. An uncompressed panel makes a re-dump's hash differ from the file's."""
