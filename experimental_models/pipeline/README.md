@@ -22,22 +22,26 @@ every core.
 ## What a callable receives and returns
 
 - `train_df`: `unique_id`, `ds`, `y`, up to the fold's origin.
-- `future_x_df`: when the study names features, one frame keyed `unique_id` / `ds` over
-  every calendar date, holding only those features; otherwise not passed. tsbricks
-  passes it in place of any configured `future_x_df`, so a study never sets it. The
-  development contract's `future_x_df`, in `experimental_models/`' top-level modules, is
-  the raw calendar; such a callable does not belong in a study.
+- `future_x_df`: when the study names features, one frame keyed `unique_id` / `ds`
+  holding only those features; otherwise not passed. Its rows are every panel series
+  over every calendar date, or the additional file's rows when the model reads a feature
+  from that file; the benchmark never receives the file. tsbricks passes it in place of
+  any configured `future_x_df`, so a study never sets it. The development contract's
+  `future_x_df`, in `experimental_models/`' top-level modules, is the raw calendar; such
+  a callable does not belong in a study.
 - It returns `forecast`, `(forecast, fitted)` or `(forecast, fitted, model)`. The
-  forecast holds `unique_id`, `ds` and `ypred`, one finite value for each of the
-  `horizon` weeks after each series' last training week; anything else is refused as a
-  malformed forecast.
+  forecast holds `unique_id`, `ds` and `ypred`: for every series with training rows, one
+  finite value for each of the `horizon` weeks after the fold's origin. Anything else is
+  refused as a malformed forecast.
 - `save_callable(model_obj, model_dir)` writes the returned model into the existing,
   empty `model_dir` and returns `None`.
 
 ## The author's responsibilities
 
 - **Forward every setting unchanged, on every call:** no filtering, defaulting, renaming
-  or converting. The preflight checks this on one fold only.
+  or converting. The preflight checks this on one fold only. A wrapper calling its fit
+  more than once passes each call its own copy of the settings: a fit editing them in
+  place would make the next call differ, and the preflight would refuse it.
 - **Confirm the library uses what it is given.** StatsForecast 2.0.1's `AutoETS`,
   `AutoTheta` and `MSTL` ignore exogenous features (`uses_exog=False`), so a study naming
   features runs them silently unchanged.
@@ -51,17 +55,24 @@ At load:
 - **A strict endpoint:** the declared fit, else the fit-and-predict callable, takes no
   `**kwargs`.
 - **The thread default:** an unwritten `n_jobs` must default to 1.
-- **The binding:** a wrapper's module must bind the declared fit's name to the declared
-  fit itself, so the fit checked is the one the wrapper calls.
+- **The binding,** for both blocks: a wrapper's module must bind the declared fit's name
+  to the declared fit itself, so the endpoint checked is the function the wrapper's
+  module would call. Whether the wrapper calls it is the preflight's check, for the
+  model only.
 - **`future_x_df` is refused as a setting,** in either block's features, fixed
   hyperparameters or search space.
 
 At the study's start, the **preflight** runs the model on validation's earliest origin,
-each searched parameter at its lower bound. With a declared fit, every call of the fit
-on that fold must receive exactly the study's settings, compared on entry; a fit never
-called is refused. A declared save callable must write the model.
+each searched parameter at its lower bound. With a declared fit, the wrapper's module
+must still bind it, so a fit module reloaded since load is refused; every call of the
+fit on that fold must receive exactly the study's settings, compared on entry; and a fit
+never called is refused. A benchmark's declared fit is not observed. A declared save
+callable must write the model.
 
 ## Examples
+
+Both runnable examples forecast from each series' last training week, so they assume
+every series with training rows has a row at the fold's origin.
 
 A strict StatsForecast AutoARIMA with exogenous features, run through the preflight on
 synthetic data:

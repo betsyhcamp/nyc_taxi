@@ -86,10 +86,12 @@ the guide to writing one. `modeldev` trusts the contract and checks only this:
 
 - **A strict endpoint.** Each block's endpoint, its declared fit or else its
   fit-and-predict callable, takes no `**kwargs`, so a misspelled setting fails.
-- **The binding.** A wrapper's module binds the declared fit's name to the declared fit,
-  so the endpoint checked is the one the wrapper calls.
-- **The forwarding check.** The preflight's one fold refuses a declared fit never called,
-  or called with other settings than the study's.
+- **The binding,** for both blocks. A wrapper's module binds the declared fit's name to
+  the declared fit, so the endpoint checked is the function the wrapper's module would
+  call.
+- **The forwarding check,** for the model only. The preflight's one fold refuses a
+  binding changed since load, and a declared fit never called or called with other
+  settings than the study's. A benchmark's declared fit is not observed.
 - **`future_x_df` is never a setting.** tsbricks passes the exogenous frame under that
   name, replacing any written value, so a study naming it is refused.
 
@@ -105,7 +107,8 @@ caps XGBoost whatever its `n_jobs`.
 **The benchmark is a model in another role.** Its models are never saved, so a
 `save_callable` there is ignored; its `name` must differ from `model.name`, and it may
 name calendar features but no column of the additional file, which each study sets for
-itself.
+itself. It never receives that file, which would otherwise set its exogenous frame's
+rows.
 
 **`freq` is a hyperparameter**, since a callable receives it no other way; Train's
 composition check refuses one other than `data.freq`. `lags` and `n_jobs` cannot be
@@ -133,9 +136,10 @@ a number is refused anywhere, names and paths included, since XGBoost would fit
 `resolve_study(config)` builds what a study runs, reading no file: the merged files with
 their defaults, and the normalized horizon weights and averaging rule. It leaves out
 `search.n_trials`, so a study is extended by raising it. Infinities and NaN are kept as
-`Infinity` and `NaN`, apart from null. It holds absolute input paths, and values as
-YAML parsed them. The study folder stores it as `config/resolved_study.json`, keys
-sorted.
+`Infinity` and `NaN`, apart from null. It holds absolute input paths, and values as JSON
+writes them: integer keys and dates as text, and a set in iteration order;
+`config/study.yaml` and `config/group_protocol.yaml` keep the originals. The study folder
+stores it as `config/resolved_study.json`, keys sorted.
 
 ## Preparing a study and evaluating a configuration
 
@@ -161,10 +165,11 @@ it:
    calls scoring as before.
 
 **The preflight** runs the model's first real fold, on the whole panel at validation's
-earliest origin, each searched parameter at its `low`. With a declared fit, every call
-of the fit is compared with the study's settings on entry; a fit never called, or
-called with other settings, is refused. A declared save callable must write the model,
-whatever the study keeps. All of this fails before the benchmark is fitted.
+earliest origin, each searched parameter at its `low`. With a declared fit, the
+wrapper's module must still bind it, so a fit module reloaded since load is refused,
+and every call of the fit is compared with the study's settings on entry; a fit never
+called, or called with other settings, is refused. A declared save callable must write
+the model, whatever the study keeps. All of this fails before the benchmark is fitted.
 
 `evaluate_configuration(prepared, sampled=..., window=..., origins=..., purpose=...)`
 backtests the model with `sampled`, a value for each searched parameter or `{}` with no
