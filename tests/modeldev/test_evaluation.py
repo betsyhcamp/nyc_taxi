@@ -222,15 +222,24 @@ def test_a_study_tiers_and_scores_with_the_protocols_tier_labels(
 
 
 def test_a_benchmark_receives_its_own_features(
-    prepare_variant: PrepareVariant,
+    prepare_variant: PrepareVariant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Handed the model's features, or none, it would be another benchmark."""
-    prepare_variant(
-        {
-            "benchmark.fit_predict_callable": "stand_in_models.workday_fit_predict",
-            "benchmark.features.exog_features": ["count_workdays"],
-        }
-    )
+    """Handed the model's features, or none, it would be another benchmark; handed the
+    rows of the model's file, its forecast would change with the model's features."""
+    received = []
+    for model_features in (["fiscal_month"], ["fiscal_month", "week_sin"]):
+        monkeypatch.setattr(stand_in_models, "RECEIVED", [])
+        prepare_variant(
+            {
+                "benchmark.fit_predict_callable": "stand_in_models.workday_fit_predict",
+                "benchmark.features.exog_features": ["count_workdays"],
+                "model.features.exog_features": model_features,
+            }
+        )
+        received.append(stand_in_models.RECEIVED)
+
+    assert received[0]
+    assert received[0] == received[1]
 
 
 def test_a_benchmark_feature_from_the_additional_file_is_refused(
@@ -243,7 +252,9 @@ def test_a_benchmark_feature_from_the_additional_file_is_refused(
         match=r"benchmark\.features\.exog_features names 'week_sin'.*"
         r"inputs\.additional_exog",
     ):
-        prepare_variant({"benchmark.features.exog_features": ["week_sin"]})
+        prepare_variant(
+            {"benchmark.features.exog_features": ["count_workdays", "week_sin"]}
+        )
 
 
 def test_a_study_weights_series_with_the_protocols_weighting(

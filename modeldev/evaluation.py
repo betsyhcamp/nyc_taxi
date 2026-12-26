@@ -556,7 +556,11 @@ def _backtest(
             weighting=prepared.config.weighting,
             ts_df=prepared.panel,
             calendar_df=prepared.calendar,
-            additional_exog_df=prepared.additional_exog,
+            # The file sets the exogenous frame's rows, so the model's file features
+            # would change the benchmark's; it names calendar features only.
+            additional_exog_df=(
+                None if block == "benchmark" else prepared.additional_exog
+            ),
             exog_features=tuple(settings.features.exog_features),
             malformed_forecasts="refuse",
             return_fold_artifacts=return_fold_artifacts,

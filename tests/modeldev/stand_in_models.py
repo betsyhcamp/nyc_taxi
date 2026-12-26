@@ -11,7 +11,8 @@ from typing import Any
 import pandas as pd
 
 RECEIVED: list[dict[str, Any]] = []
-"""What each ``logging_fit_predict`` call received; a test resets it."""
+"""What each ``logging_fit_predict`` or ``workday_fit_predict`` call received; a test
+resets it."""
 
 
 def _hold(levels: pd.DataFrame, horizon: int, freq: str) -> pd.DataFrame:
@@ -132,10 +133,12 @@ def workday_fit_predict(
     future_x_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """``mean_fit_predict``, raising unless handed exactly the ``count_workdays``
-    feature."""
+    feature, and logging the exogenous frame's keys in ``RECEIVED``."""
     columns = None if future_x_df is None else sorted(future_x_df.columns)
     if columns != ["count_workdays", "ds", "unique_id"]:
         raise ValueError(f"handed exogenous columns {columns}")
+    keys = zip(future_x_df["unique_id"], future_x_df["ds"], strict=True)
+    RECEIVED.append({"exog_keys": set(keys)})
     return mean_fit_predict(train_df, horizon, freq)
 
 
