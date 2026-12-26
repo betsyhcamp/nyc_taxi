@@ -20,6 +20,10 @@ jobs:
 
       - name: Install Task
         uses: arduino/setup-task@v2
+        with:
+          # Not sent by default; without it, the version lookup shares the runner
+          # IP's API rate limit.
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install dependencies
         run: uv sync
