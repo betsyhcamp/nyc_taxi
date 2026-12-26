@@ -263,6 +263,27 @@ def hardcoding_fit_predict(
     return _repeat_last(train_df, horizon, freq)
 
 
+def comparison_retrying_fit_predict(
+    train_df: pd.DataFrame,
+    horizon: int,
+    freq: str,
+    future_x_df: pd.DataFrame | None = None,
+    **hyperparameters: Any,
+) -> pd.DataFrame:
+    """Calls ``delegating_fit`` with an index of other lags, retrying with the study's
+    on a ``ValueError``, such as comparing that index with a list raises."""
+    try:
+        delegating_fit(
+            train_df,
+            freq,
+            exog_df=future_x_df,
+            **hyperparameters | {"lags": pd.Index([1, 2])},
+        )
+    except ValueError:
+        delegating_fit(train_df, freq, exog_df=future_x_df, **hyperparameters)
+    return _repeat_last(train_df, horizon, freq)
+
+
 def fit_skipping_fit_predict(
     train_df: pd.DataFrame,
     horizon: int,

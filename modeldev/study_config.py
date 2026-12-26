@@ -458,8 +458,34 @@ def _refuse_numeric_text(value: Any, path: str) -> None:
         raise _numeric_text_error(path, value)
 
 
+def require_the_fit_bound(
+    block: str, settings: StudyModel, wrapper: Any, fit: Any
+) -> None:
+    """Refuse unless the wrapper's module binds the fit's name to ``fit`` itself, so the
+    fit checked is the one the wrapper calls.
+
+    Args:
+        block: ``model`` or ``benchmark``, for the message.
+        settings: The block's settings, for the message.
+        wrapper: The block's imported fit-and-predict callable.
+        fit: The block's imported declared fit.
+
+    Raises:
+        ValueError: If the module binds another object to the fit's name, or none.
+    """
+    module = sys.modules[wrapper.__module__]
+    if getattr(module, fit.__name__, None) is not fit:
+        raise ValueError(
+            f"The module of {block}.fit_predict_callable "
+            f"{settings.fit_predict_callable!r} does not bind {fit.__name__!r} to "
+            f"{block}.fit_callable {settings.fit_callable!r}, so the study would check "
+            "one fit while its trials run another. A fit module reloaded after its "
+            "wrapper's module leaves such a stale binding."
+        )
+
+
 def _check_the_endpoint(
-    config: StudyConfig, block: str, field: str, dotted_path: str, endpoint: Any
+    settings: StudyModel, block: str, field: str, dotted_path: str, endpoint: Any
 ) -> None:
     """The endpoint must be strict, and an unwritten n_jobs must default to 1."""
     parameters = inspect.signature(endpoint).parameters
@@ -468,7 +494,6 @@ def _check_the_endpoint(
             f"{field} {dotted_path!r} takes **kwargs, which would swallow a misspelled "
             "hyperparameter: declare the fit callable, or make the callable strict."
         )
-    settings: StudyModel = getattr(config, block)
     written = {*settings.features.arguments, *settings.fixed_hyperparameters}
     # A written value is recorded; only the signature's default is silent.
     if "n_jobs" in parameters and "n_jobs" not in written:
@@ -495,15 +520,8 @@ def _check_callables(config: StudyConfig) -> None:
         if settings.fit_callable is not None:
             field, path = f"{block}.fit_callable", settings.fit_callable
             endpoint = dynamic_import(path)
-            module = sys.modules[wrapper.__module__]
-            if getattr(module, endpoint.__name__, None) is not endpoint:
-                raise ValueError(
-                    f"The module of {block}.fit_predict_callable "
-                    f"{settings.fit_predict_callable!r} does not bind "
-                    f"{endpoint.__name__!r} to {field} {path!r}, so the study would "
-                    "check one fit while its trials run another."
-                )
-        _check_the_endpoint(config, block, field, path, endpoint)
+            require_the_fit_bound(block, settings, wrapper, endpoint)
+        _check_the_endpoint(settings, block, field, path, endpoint)
 
 
 def resolve_study(config: StudyConfig) -> dict[str, Any]:

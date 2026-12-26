@@ -38,7 +38,13 @@ from modeldev._train import (
     merge_configs,
     trim_to_allowlist,
 )
-from modeldev.study_config import BLOCKS, StudyConfig, StudyModel, resolve_study
+from modeldev.study_config import (
+    BLOCKS,
+    StudyConfig,
+    StudyModel,
+    require_the_fit_bound,
+    resolve_study,
+)
 
 # What the study's code reads off the calendar: the backtest and evaluate read ds,
 # fiscal_year_month and origin_month_fraction_elapsed; enumerate_origins all five.
@@ -388,6 +394,16 @@ def prepare_study(
     return dataclasses.replace(prepared, benchmark_monthly_series=series)
 
 
+def _differs(received: Any, expected: Any) -> bool:
+    """Whether a setting reached the fit changed. Identity first, so an unchanged NaN
+    is equal; a comparison that raises counts as changed, since a wrapper catching the
+    error could retry with the study's settings only while observed."""
+    try:
+        return not (received is expected or received == expected)
+    except Exception:
+        return True
+
+
 @contextmanager
 def _forwarding_check(model: StudyModel, expected: dict[str, Any]) -> Iterator[None]:
     """While the body runs, an observer replaces the declared fit in its wrapper's
@@ -399,6 +415,9 @@ def _forwarding_check(model: StudyModel, expected: dict[str, Any]) -> Iterator[N
         return
     wrapper = dynamic_import(model.fit_predict_callable)
     fit = dynamic_import(model.fit_callable)
+    # Again here: a fit module reloaded since load would otherwise be checked, then
+    # left bound where the wrapper's module held the old fit.
+    require_the_fit_bound("model", model, wrapper, fit)
     module, signature = sys.modules[wrapper.__module__], inspect.signature(fit)
     calls: list[dict[str, list[str]]] = []
 
@@ -412,13 +431,10 @@ def _forwarding_check(model: StudyModel, expected: dict[str, Any]) -> Iterator[N
             {
                 "missing": sorted(expected.keys() - received.keys()),
                 "added": sorted(received.keys() - expected.keys()),
-                # Identity first, so an unchanged NaN counts as equal.
                 "changed": sorted(
                     key
                     for key in expected.keys() & received.keys()
-                    if not (
-                        received[key] is expected[key] or received[key] == expected[key]
-                    )
+                    if _differs(received[key], expected[key])
                 ),
             }
         )
@@ -474,9 +490,9 @@ def run_preflight(prepared: PreparedStudy) -> None:
 
     Raises:
         ValueError: If the fold fails, its forecast malformed included; if the
-            wrapper never calls its declared fit through its module global, or a
-            call receives other settings; or if a declared save callable gets no
-            model or writes nothing.
+            wrapper's module no longer binds its declared fit, never calls it
+            through that global, or a call receives other settings; or if a
+            declared save callable gets no model or writes nothing.
     """
     model = prepared.config.model
     search = prepared.config.search

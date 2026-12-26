@@ -1,3 +1,4 @@
+import functools
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from typing import Any
@@ -5,8 +6,10 @@ from typing import Any
 import pandas as pd
 import pytest
 import stand_in_models
+import stand_in_wrapper
 
-from modeldev.evaluation import PreparedStudy
+from modeldev.evaluation import PreparedStudy, prepare_study
+from modeldev.study_config import StudyConfig
 
 PrepareVariant = Callable[..., PreparedStudy]
 
@@ -109,9 +112,10 @@ def test_a_wrapper_adding_a_hardcoded_hyperparameter_is_refused(
 def test_a_wrapper_overriding_a_written_setting_is_refused(
     prepare_variant: PrepareVariant,
 ) -> None:
-    """The study would record n_jobs 1 while every fit ran 8 threads."""
+    """The study would record n_jobs 1 while every fit ran 8 threads; a fixed run
+    searches nothing, so the check must not depend on a search."""
     with pytest.raises(ValueError, match=r"added \[\], changed \['n_jobs'\]"):
-        prepare_variant(_with_wrapper("hardcoding_fit_predict"))
+        prepare_variant(_with_wrapper("hardcoding_fit_predict") | {"search": None})
 
 
 def test_a_wrapper_restoring_a_value_after_the_call_is_refused(
@@ -131,13 +135,22 @@ def test_a_fit_editing_its_own_lags_passes(prepare_variant: PrepareVariant) -> N
 
 
 @pytest.mark.parametrize(
-    "wrapper", ["first_fit_wrong_fit_predict", "second_fit_wrong_fit_predict"]
+    ("wrapper", "call", "changed"),
+    [
+        ("first_fit_wrong_fit_predict", "1 of 2", "n_jobs"),
+        ("second_fit_wrong_fit_predict", "2 of 2", "n_jobs"),
+        ("comparison_retrying_fit_predict", "1 of 1", "lags"),
+    ],
 )
 def test_every_call_of_the_declared_fit_is_checked(
-    prepare_variant: PrepareVariant, wrapper: str
+    prepare_variant: PrepareVariant, wrapper: str, call: str, changed: str
 ) -> None:
-    """One faithful call must not vouch for another."""
-    with pytest.raises(ValueError, match=r"changed \['n_jobs'\]"):
+    """One faithful call must not vouch for another, nor a retry after a comparison
+    that raised vouch for the settings every later fold runs."""
+    with pytest.raises(
+        ValueError,
+        match=rf"on call {call}: missing \[\], added \[\], changed \['{changed}'\]",
+    ):
         prepare_variant(_with_wrapper(wrapper))
 
 
@@ -192,6 +205,37 @@ def test_the_declared_fit_is_restored_after_the_preflight(
         prepare_variant(edits)
 
     assert stand_in_models.delegating_fit is fit
+
+
+def test_a_fit_rebound_since_loading_is_refused_and_the_wrapper_left_as_it_was(
+    load_variant: Callable[[dict[str, Any]], StudyConfig],
+    study_data: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fit module reloaded after its wrapper's: the preflight would check the new fit
+    and leave the wrapper calling it."""
+    config = load_variant(
+        {"model.fit_predict_callable": "stand_in_wrapper.other_module_fit_predict"}
+    )
+    original = stand_in_models.delegating_fit
+
+    @functools.wraps(original)
+    def reloaded_fit(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(stand_in_models, "delegating_fit", reloaded_fit)
+    # Registered so the test undoes a rebinding it exists to catch.
+    monkeypatch.setattr(stand_in_wrapper, "delegating_fit", original)
+
+    with pytest.raises(ValueError, match="does not bind 'delegating_fit'"):
+        prepare_study(
+            config,
+            panel=study_data.panel,
+            calendar=study_data.calendar,
+            additional_exog=study_data.additional_exog,
+        )
+
+    assert stand_in_wrapper.delegating_fit is original
 
 
 def test_the_preflight_fits_validations_earliest_origin_at_each_searched_low(
