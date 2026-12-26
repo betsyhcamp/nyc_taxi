@@ -703,23 +703,20 @@ def test_a_trial_keeps_no_fold_artifacts_even_under_all(
 
 
 @pytest.mark.parametrize(
-    ("edits", "call", "match"),
+    ("call", "match"),
     [
-        ({}, {"window": "test"}, "A trial on the test window"),
-        ({}, {"purpose": "final"}, "purpose must be one of"),
+        ({"window": "test"}, "A trial on the test window"),
+        ({"purpose": "final"}, "purpose must be one of"),
     ],
     ids=["trial_on_test", "unknown_purpose"],
 )
 def test_a_call_no_study_runs_is_refused(
-    prepare_variant: PrepareVariant,
-    edits: dict[str, Any],
-    call: dict[str, Any],
-    match: str,
+    prepare_variant: PrepareVariant, call: dict[str, Any], match: str
 ) -> None:
     """Refused before any fit, naming what was wrong."""
     with pytest.raises(ValueError, match=match):
         evaluate_configuration(
-            prepare_variant(edits),
+            prepare_variant({}),
             **(
                 {"sampled": _SAMPLED, "window": "validation", "purpose": "trial"} | call
             ),

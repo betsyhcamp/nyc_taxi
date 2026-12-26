@@ -573,7 +573,6 @@ def _backtest(
 
 
 def _require_a_call(
-    prepared: PreparedStudy,
     window: str,
     origins: frozenset[pd.Timestamp] | None,
     purpose: str,
@@ -678,7 +677,7 @@ def evaluate_configuration(
     Returns:
         Evaluation: The backtest, its scores, the objective and the per-origin rows.
     """
-    _require_a_call(prepared, window, origins, purpose)
+    _require_a_call(window, origins, purpose)
     config = prepared.config
     record = purpose == "record"
     backtest = _backtest(
