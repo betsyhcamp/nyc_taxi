@@ -366,6 +366,20 @@ def test_a_repeated_key_is_refused(
         load_study_text(repeated)
 
 
+def test_a_yaml_pair_is_refused(
+    study_file_yaml: str, load_study_text: Callable[..., StudyConfig]
+) -> None:
+    """A record writes pairs as Python tuples, which Train's loader cannot reload."""
+    lags = "    lags:\n      - 1\n      - 52\n"
+    assert study_file_yaml.count(lags) == 1
+    paired = study_file_yaml.replace(
+        lags, "    lags: !!pairs [{day: 1}, {annual: 52}]\n"
+    )
+
+    with pytest.raises(ValueError, match=re.escape("model.features.lags[0] is a pair")):
+        load_study_text(paired)
+
+
 def test_a_local_path_and_no_test_window_are_accepted(
     load_variant: LoadVariant, tmp_path: Path
 ) -> None:
@@ -512,13 +526,21 @@ def test_strict_loading_reaches_the_nested_train_class(
             "model.fixed_hyperparameters.tolerance",
         ),
         ({"model.features.lags": [1, "1e-8"]}, "model.features.lags[1]"),
+        ({"model.features.lags": {1, "1e-8"}}, "an item of model.features.lags"),
         ({"search.space.depth.high": "3e3"}, "search.space.depth.high"),
         (
             {"model.fixed_hyperparameters.tolerance": "inf"},
             "model.fixed_hyperparameters.tolerance",
         ),
     ],
-    ids=["search_range", "fixed", "feature_list", "integer_valued", "infinity"],
+    ids=[
+        "search_range",
+        "fixed",
+        "feature_list",
+        "feature_set",
+        "integer_valued",
+        "infinity",
+    ],
 )
 def test_text_yaml_reads_as_no_float_is_refused_with_yamls_rule(
     load_variant: LoadVariant, edits: dict[str, Any], path: str

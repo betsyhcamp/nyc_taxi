@@ -447,13 +447,24 @@ def _numeric_text_error(path: str, text: str) -> ValueError:
 
 
 def _refuse_numeric_text(value: Any, path: str) -> None:
-    """Refuse numeric text anywhere in the parsed file, ``Any`` fields included."""
+    """Refuse numeric text anywhere in the parsed file, ``Any`` fields included, and a
+    YAML pair, which a record cannot reload."""
     if isinstance(value, dict):
         for key, item in value.items():
             _refuse_numeric_text(item, f"{path}.{key}" if path else str(key))
     elif isinstance(value, list):
         for index, item in enumerate(value):
             _refuse_numeric_text(item, f"{path}[{index}]")
+    elif isinstance(value, set | frozenset):
+        # A set has no order, so no position names the item.
+        for item in value:
+            _refuse_numeric_text(item, f"an item of {path}")
+    elif isinstance(value, tuple):
+        # The record's composed_config.yaml writes it as !!python/tuple.
+        raise ValueError(
+            f"{path} is a pair from YAML's !!pairs or !!omap, which a record would "
+            "save in a form Train's loader cannot read; write a list or a mapping."
+        )
     elif _is_numeric_text(value):
         raise _numeric_text_error(path, value)
 
@@ -585,7 +596,8 @@ def load_study_config(path: Path) -> StudyConfig:
         KeyError: If the study file names no ``group_protocol``.
         ValueError: If a file repeats a key, is empty or is not a mapping; if a file
             holds a key that belongs in the other file or in neither; if a value is
-            text that parses as a number; if an endpoint takes ``**kwargs`` or
+            text that parses as a number, or a pair from YAML's ``!!pairs`` or
+            ``!!omap``; if an endpoint takes ``**kwargs`` or
             defaults an unwritten ``n_jobs`` to other than 1; or if a wrapper's
             module does not bind its declared fit.
         ValidationError: If the merged files do not satisfy ``StudyConfig``.
