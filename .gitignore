@@ -26,6 +26,9 @@ local_outputs/
 # exclude directory for built pipeline YAML artifacts
 build/
 
+# EDA notebook figures, written fresh on each run
+notebooks/eda_figs/
+
 # local environment variables; .env.example is committed as the key-name reference
 .env
 .env.*
